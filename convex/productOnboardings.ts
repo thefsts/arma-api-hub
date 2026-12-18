@@ -55,6 +55,27 @@ const productOnboardingDoc = v.object({
 });
 
 /**
+ * Derive the `YYYY-MM` billing period from an epoch-ms instant using pure
+ * arithmetic (no `Date`), so the routing query stays deterministic.
+ */
+function billingPeriodFromEpochMs(ms: number): string {
+  const days = Math.floor(ms / 86_400_000);
+  // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+  const z = days + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365,
+  );
+  const y = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const month = mp + (mp < 10 ? 3 : -9);
+  const year = y + (month <= 2 ? 1 : 0);
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+/**
  * True when an existing onboarding carries exactly the governed fields a
  * re-registration supplies. Used to make `register` idempotent: a replay of the
  * same request returns the existing id, while a different payload under the
@@ -464,14 +485,129 @@ export const route = internalQuery({
       onboarding,
       args.now,
     );
-    if (decision.allowed) {
-      return { allowed: true as const, route: decision.route };
+    if (!decision.allowed) {
+      return {
+        allowed: false as const,
+        code: decision.code,
+        disposition: decision.disposition,
+      };
     }
-    return {
-      allowed: false as const,
-      code: decision.code,
-      disposition: decision.disposition,
-    };
+    // -----------------------------------------------------------------------
+    // Governance controls (Phase 8 final runtime readiness).
+    //
+    // Evaluated from server-authoritative records, never from caller input.
+    // Connector/vendor scope is derived from the service's connector
+    // subscriptions; the billing period is derived from the trusted `now`.
+    //
+    //   * credential revocation  -> TERMINAL (permanent, unbypassable)
+    //   * kill switch            -> HELD     (temporary, budget-free, resumable)
+    //   * vendor shutdown        -> HELD     (temporary, budget-free, resumable)
+    //   * spend limit BLOCK/THROTTLE -> HELD (temporary, budget-free, resumable)
+    //
+    // A temporary governance block preserves the accepted job; it never
+    // discards it and never consumes its retry budget.
+    // -----------------------------------------------------------------------
+    const serviceId = args.hubRoutingIdentity;
+    const credentialReference = decision.route.credentialReference;
+
+    // 1. Credential revocation. Permanent: a revoked credential can never be
+    //    used to dispatch, regardless of onboarding state.
+    const credentials = await ctx.db
+      .query('credentialVersions')
+      .withIndex('by_keyId', (q) => q.eq('keyId', credentialReference))
+      .take(20);
+    if (credentials.some((c) => c.state === 'REVOKED')) {
+      return {
+        allowed: false as const,
+        code: 'CREDENTIAL_REVOKED' as const,
+        disposition: 'TERMINAL' as const,
+      };
+    }
+
+    // 2. Service-scoped kill switch.
+    const serviceSwitches = await ctx.db
+      .query('killSwitches')
+      .withIndex('by_scope_target', (q) => q.eq('scope', 'SERVICE').eq('targetId', serviceId))
+      .take(2);
+    if (serviceSwitches.some((k) => k.engaged)) {
+      return {
+        allowed: false as const,
+        code: 'KILL_SWITCH_ENGAGED' as const,
+        disposition: 'HELD' as const,
+      };
+    }
+
+    // 3. Control-plane-wide kill switch (global).
+    const controlPlaneSwitches = await ctx.db
+      .query('killSwitches')
+      .withIndex('by_scope_target', (q) => q.eq('scope', 'CONTROL_PLANE').eq('targetId', 'global'))
+      .take(2);
+    if (controlPlaneSwitches.some((k) => k.engaged)) {
+      return {
+        allowed: false as const,
+        code: 'KILL_SWITCH_ENGAGED' as const,
+        disposition: 'HELD' as const,
+      };
+    }
+
+    // 4. Connector-scoped controls derived from the service's connectors.
+    const billingPeriod = billingPeriodFromEpochMs(args.now);
+    const connectors = await ctx.db
+      .query('connectorSubscriptions')
+      .withIndex('by_serviceId', (q) => q.eq('serviceId', serviceId))
+      .take(50);
+    for (const connector of connectors) {
+      const connectorSwitches = await ctx.db
+        .query('killSwitches')
+        .withIndex('by_scope_target', (q) =>
+          q.eq('scope', 'CONNECTOR').eq('targetId', connector.connectorId),
+        )
+        .take(2);
+      if (connectorSwitches.some((k) => k.engaged)) {
+        return {
+          allowed: false as const,
+          code: 'KILL_SWITCH_ENGAGED' as const,
+          disposition: 'HELD' as const,
+        };
+      }
+      const shutdowns = await ctx.db
+        .query('vendorShutdownControls')
+        .withIndex('by_vendorId', (q) => q.eq('vendorId', connector.vendorId))
+        .take(20);
+      if (
+        shutdowns.some(
+          (s) =>
+            s.status === 'ACTIVE' &&
+            (s.connectorId === undefined || s.connectorId === connector.connectorId),
+        )
+      ) {
+        return {
+          allowed: false as const,
+          code: 'VENDOR_SHUTDOWN' as const,
+          disposition: 'HELD' as const,
+        };
+      }
+      const limits = await ctx.db
+        .query('spendingLimits')
+        .withIndex('by_connectorId_billingPeriod', (q) =>
+          q.eq('connectorId', connector.connectorId).eq('billingPeriod', billingPeriod),
+        )
+        .take(2);
+      for (const limit of limits) {
+        if (
+          (limit.action === 'BLOCK' || limit.action === 'THROTTLE') &&
+          limit.consumedMinor >= limit.limitMinor
+        ) {
+          return {
+            allowed: false as const,
+            code: 'SPEND_LIMIT_BLOCKED' as const,
+            disposition: 'HELD' as const,
+          };
+        }
+      }
+    }
+
+    return { allowed: true as const, route: decision.route };
   },
 });
 

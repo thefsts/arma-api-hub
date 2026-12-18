@@ -911,6 +911,128 @@ export interface GovernedDispatcher {
   dispatch(input: GovernedDispatchInput): Promise<GovernedDispatchResult>;
 }
 
+// ---------------------------------------------------------------------------
+// Authority binding. `route.scope` and `route.contractVersion` are routing
+// authority concepts with no signed-envelope counterpart; `signed.resourceType`
+// and `signed.resourceId` are Core resource identity fields with no routing
+// counterpart. A caller must not be able to obtain authorization for one
+// scope/contract and then dispatch a different operation or resource. We bind
+// them by projecting the trusted, generated contract registries (the same
+// registries the Core handoff is generated from) into a closed authority table
+// and cross-checking the route against the signed envelope.
+//
+//   route.contractVersion ∈ supported contract versions
+//   route.operation       ∈ governed actions registry
+//   signed.resourceType   ∈ resource types allowed for that governed action
+//   route.scope           maps to a Core scope required by that governed action
+//   signed.resourceId     is a non-empty resource identifier
+//
+// Any disagreement fails closed (TERMINAL) before the transport is touched.
+// ---------------------------------------------------------------------------
+export interface GovernedActionBinding {
+  readonly governedAction: string;
+  readonly requiredCoreScopes: readonly string[];
+  readonly resourceTypes: readonly string[];
+}
+
+export interface AuthorityRegistry {
+  readonly actions: readonly GovernedActionBinding[];
+  readonly hubScopeToCoreScopes: Readonly<Record<string, readonly string[]>>;
+  readonly supportedContractVersions: readonly string[];
+}
+
+/**
+ * Closed projection of the generated Core handoff registries:
+ * `contracts/compliance-core/core-handoff/registry/service/operation-registry.json`
+ * and `scope-registry.json`. A contract test asserts this projection matches
+ * the JSON registries exactly so it cannot silently drift.
+ */
+export const DEFAULT_AUTHORITY_REGISTRY: AuthorityRegistry = Object.freeze({
+  actions: Object.freeze([
+    {
+      governedAction: 'compliance.applicability.read',
+      requiredCoreScopes: ['runtime:read'],
+      resourceTypes: ['applicabilityAssessment'],
+    },
+    {
+      governedAction: 'compliance.assessment.read',
+      requiredCoreScopes: ['readiness:read'],
+      resourceTypes: ['readinessSnapshot'],
+    },
+    {
+      governedAction: 'compliance.controls.read',
+      requiredCoreScopes: ['runtime:read'],
+      resourceTypes: ['controlActivation'],
+    },
+    {
+      governedAction: 'compliance.drift.read',
+      requiredCoreScopes: ['runtime:read'],
+      resourceTypes: ['runtimeDrift'],
+    },
+    {
+      governedAction: 'compliance.evidence.metadata.write',
+      requiredCoreScopes: ['evidence:write'],
+      resourceTypes: ['evidenceCandidate', 'evidenceRecord'],
+    },
+    {
+      governedAction: 'compliance.verification.submit',
+      requiredCoreScopes: ['verification:write'],
+      resourceTypes: ['verificationExecution', 'verificationResult'],
+    },
+  ]),
+  hubScopeToCoreScopes: Object.freeze({
+    'adoption.receipt.submit': ['lifecycle:adopt'],
+    'compliance.read': [
+      'runtime:read',
+      'verification:read',
+      'evidence:read',
+      'exception:read',
+      'remediation:read',
+      'readiness:read',
+    ],
+    'compliance.write': ['runtime:write'],
+    'evidence.metadata.write': ['evidence:write'],
+    'policy.distribute': ['lifecycle:distribute'],
+    'rollback.request': ['lifecycle:rollback'],
+    'telemetry.write': ['audit:write'],
+    'verification.submit': ['verification:write'],
+  }),
+  supportedContractVersions: ['1.0.0'],
+});
+
+export type AuthorityBindingResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: string; readonly disposition: 'TERMINAL' };
+
+/**
+ * Bind the routing-authority scope/contractVersion to the signed envelope's
+ * operation/resourceType/resourceId using the trusted registries. Fails closed.
+ */
+export function bindAuthority(
+  route: RoutingRoute,
+  signed: GovernedRequest,
+  registry: AuthorityRegistry = DEFAULT_AUTHORITY_REGISTRY,
+): AuthorityBindingResult {
+  const deny = (code: string): AuthorityBindingResult => ({
+    ok: false,
+    code,
+    disposition: 'TERMINAL',
+  });
+  if (!registry.supportedContractVersions.includes(route.contractVersion))
+    return deny('UNSUPPORTED_VERSION');
+  const action = registry.actions.find((entry) => entry.governedAction === route.operation);
+  if (!action) return deny('UNKNOWN_OPERATION');
+  if (!action.resourceTypes.includes(signed.resourceType)) return deny('RESOURCE_TYPE_MISMATCH');
+  const mapped = registry.hubScopeToCoreScopes[route.scope];
+  if (!mapped) return deny('SCOPE_DENIED');
+  if (!action.requiredCoreScopes.some((required) => mapped.includes(required)))
+    return deny('SCOPE_DENIED');
+  if (typeof signed.resourceId !== 'string' || signed.resourceId.trim().length === 0) {
+    return deny('VALIDATION_FAILED');
+  }
+  return { ok: true };
+}
+
 /**
  * Build the governed dispatch boundary. `dispatch` consults the routing gate
  * first and forwards to the transport ONLY on an explicit ALLOW whose resolved
@@ -965,11 +1087,12 @@ export function createGovernedDispatcher(deps: {
       //   route.operation          == signed.action
       //
       // `route.scope` and `route.contractVersion` are routing-authority concepts
-      // with no signed-envelope counterpart: they are resolved from the durable
-      // onboarding registry (SERVER AUTHORITY / DURABLE RECORD) and are not
-      // carried on the wire, so there is nothing to bind them to. The signed
-      // envelope's `resourceType`/`resourceId` identify the Core resource and are
-      // not routing-authority fields; the route does not carry them.
+      // with no signed-envelope counterpart, and `signed.resourceType` /
+      // `signed.resourceId` are Core resource identity fields with no routing
+      // counterpart. They are bound via the trusted contract registries
+      // (`bindAuthority`) immediately below, so a caller cannot obtain
+      // authorization for one scope/contract and dispatch a different operation
+      // or resource.
       const route = decision.route;
       const signed = input.signed;
       if (
@@ -981,6 +1104,13 @@ export function createGovernedDispatcher(deps: {
         route.operation !== signed.action
       ) {
         return { dispatched: false, code: 'ROUTE_ENVELOPE_MISMATCH', disposition: 'TERMINAL' };
+      }
+      // Authority binding: bind routing-authority scope/contractVersion to the
+      // signed operation/resourceType/resourceId via the trusted registries.
+      // Fails closed (TERMINAL) before the transport is touched.
+      const authority = bindAuthority(route, signed);
+      if (!authority.ok) {
+        return { dispatched: false, code: authority.code, disposition: authority.disposition };
       }
       // Credential/reference resolution: resolve the route's credential
       // reference to signing material Hub-side. A reference that cannot be

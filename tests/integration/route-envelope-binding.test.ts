@@ -20,10 +20,11 @@
 // a spy transport, and proves that a mismatch on ANY ONE of those fields fails
 // closed with ROUTE_ENVELOPE_MISMATCH (TERMINAL) and NEVER reaches the transport.
 //
-// It also documents the fields that are deliberately NOT bound because they have
-// no signed-envelope counterpart (route.scope, route.contractVersion are
-// routing-authority / durable-record concepts; resourceType/resourceId are
-// Core-resource fields).
+// It also proves authority binding: route.scope and route.contractVersion have
+// no signed-envelope counterpart, and signed.resourceType/resourceId have no
+// routing counterpart. They are bound via the trusted contract registries
+// (bindAuthority) so authorization for one scope/contract cannot dispatch a
+// different operation or resource.
 //
 // Evidence class: IN-PROCESS (pure dispatcher + spy transport).
 
@@ -85,7 +86,7 @@ function signedEnvelope(
     productId: PRODUCT,
     environment: ENV,
     action: OP,
-    resourceType: 'complianceRead',
+    resourceType: 'applicabilityAssessment',
     resourceId: 'RES-1',
     timestamp: NOW,
     nonce: 'nonce-0123456789abcdef',
@@ -226,16 +227,88 @@ describe('route <-> envelope binding — every bound field is enforced', () => {
   });
 });
 
-describe('route <-> envelope binding — documented non-bound fields', () => {
-  // These fields have no signed-envelope counterpart and are intentionally not
-  // bound. This test documents that a route differing ONLY on these fields still
-  // forwards (they are durable-registry / Core-resource concepts, not wire
-  // identity), so the binding surface is explicit and auditable.
-  it('a route differing only on scope/contractVersion still forwards (no wire counterpart)', async () => {
+describe('route <-> envelope binding — authority binding (scope/contract/resource)', () => {
+  // route.scope and route.contractVersion have no signed-envelope counterpart;
+  // signed.resourceType/resourceId have no routing counterpart. They are bound
+  // via the trusted contract registries (bindAuthority) so a caller cannot
+  // obtain authorization for one scope/contract and dispatch a different
+  // operation or resource. Every disagreement fails closed (TERMINAL) and is
+  // never forwarded.
+  it('an unsupported contractVersion fails closed (TERMINAL) and is never forwarded', async () => {
     const { result, calls } = await dispatch(
       signedEnvelope(),
-      trustedRoute({ scope: 'compliance.read.extended', contractVersion: '9.9.9' }),
+      trustedRoute({ contractVersion: '9.9.9' }),
     );
+    expect(result.dispatched).toBe(false);
+    if (result.dispatched) throw new Error('unreachable');
+    expect(result.code).toBe('UNSUPPORTED_VERSION');
+    expect(result.disposition).toBe('TERMINAL');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a scope not mapped to a Core scope fails closed (TERMINAL) and is never forwarded', async () => {
+    const { result, calls } = await dispatch(
+      signedEnvelope(),
+      trustedRoute({ scope: 'compliance.read.extended' }),
+    );
+    expect(result.dispatched).toBe(false);
+    if (result.dispatched) throw new Error('unreachable');
+    expect(result.code).toBe('SCOPE_DENIED');
+    expect(result.disposition).toBe('TERMINAL');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a scope that does not grant the operation required Core scope fails closed (TERMINAL)', async () => {
+    // telemetry.write maps to audit:write, which does not satisfy the
+    // runtime:read required by compliance.applicability.read. Authorization for
+    // one scope cannot be used to dispatch a different operation.
+    const { result, calls } = await dispatch(
+      signedEnvelope(),
+      trustedRoute({ scope: 'telemetry.write' }),
+    );
+    expect(result.dispatched).toBe(false);
+    if (result.dispatched) throw new Error('unreachable');
+    expect(result.code).toBe('SCOPE_DENIED');
+    expect(result.disposition).toBe('TERMINAL');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('an unknown governed action fails closed (TERMINAL) and is never forwarded', async () => {
+    // Both route.operation and signed.action agree on an operation that is not
+    // in the governed-actions registry; the route<->envelope check passes but
+    // authority binding refuses it.
+    const unknownOp = 'compliance.secret.exfiltrate';
+    const { result, calls } = await dispatch(
+      signedEnvelope({ action: unknownOp }),
+      trustedRoute({ operation: unknownOp }),
+    );
+    expect(result.dispatched).toBe(false);
+    if (result.dispatched) throw new Error('unreachable');
+    expect(result.code).toBe('UNKNOWN_OPERATION');
+    expect(result.disposition).toBe('TERMINAL');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a resourceType not allowed for the governed action fails closed (TERMINAL)', async () => {
+    const { result, calls } = await dispatch(signedEnvelope({ resourceType: 'evidenceRecord' }));
+    expect(result.dispatched).toBe(false);
+    if (result.dispatched) throw new Error('unreachable');
+    expect(result.code).toBe('RESOURCE_TYPE_MISMATCH');
+    expect(result.disposition).toBe('TERMINAL');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('an empty resourceId fails closed (TERMINAL) and is never forwarded', async () => {
+    const { result, calls } = await dispatch(signedEnvelope({ resourceId: '   ' }));
+    expect(result.dispatched).toBe(false);
+    if (result.dispatched) throw new Error('unreachable');
+    expect(result.code).toBe('VALIDATION_FAILED');
+    expect(result.disposition).toBe('TERMINAL');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a fully-bound route + envelope still forwards exactly once', async () => {
+    const { result, calls } = await dispatch(signedEnvelope());
     expect(result.dispatched).toBe(true);
     expect(calls).toHaveLength(1);
   });

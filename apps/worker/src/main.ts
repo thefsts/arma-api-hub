@@ -12,24 +12,31 @@
 
 import { loadConfig } from '@arma/config';
 import { SafeLogger } from '@arma/observability';
-import { loadGovernedBoundary } from './boundary.js';
+import { loadGovernedBoundary, loadGovernedQueue } from './boundary.js';
 import { createGovernedWorker } from './composition.js';
-import { InMemoryQueue } from './queue.js';
+import { InMemoryQueue, type Queue } from './queue.js';
 import type { GovernedDispatchJobPayload } from './governedDispatch.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = new SafeLogger({ level: config.API_HUB_LOG_LEVEL });
-  // DEVELOPMENT/local queue. A durable broker replaces this without touching the
-  // governed path (the governed path depends only on the `Queue` contract).
-  const queue = new InMemoryQueue<GovernedDispatchJobPayload>();
+
+  // Load the governed boundary first: it fails closed (throws) on a
+  // misconfigured DEVELOPMENT boundary before the worker starts.
+  const boundary = loadGovernedBoundary(config);
+  // When the DEVELOPMENT boundary is enabled the worker requires the durable
+  // HTTP queue (it never represents the in-memory queue as durable). Otherwise
+  // it uses the local in-memory queue, which is DEVELOPMENT/local-only.
+  const durableQueue = boundary === null ? null : loadGovernedQueue(config);
+  const queue: Queue<GovernedDispatchJobPayload> =
+    durableQueue ?? new InMemoryQueue<GovernedDispatchJobPayload>();
 
   log.info('worker.started', {
     environment: config.API_HUB_ENV,
     outboundDeliveryDisabled: config.API_HUB_OUTBOUND_DELIVERY_DISABLED,
+    queue: durableQueue === null ? 'in-memory-dev-only' : 'durable-http',
   });
 
-  const boundary = loadGovernedBoundary(config);
   if (boundary === null) {
     // Fail-closed: no live boundary means no governed dispatch. The loop idles.
     log.info('worker.governed-boundary.unconfigured', {

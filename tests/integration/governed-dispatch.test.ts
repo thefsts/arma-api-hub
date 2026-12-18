@@ -104,7 +104,7 @@ function signedEnvelope(
     productId: ARMA_PRODUCT,
     environment: ENV,
     action: OP,
-    resourceType: 'complianceRead',
+    resourceType: 'applicabilityAssessment',
     resourceId: 'RES-1',
     timestamp: NOW,
     nonce: 'nonce-0123456789abcdef',
