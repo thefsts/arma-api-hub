@@ -21,7 +21,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { internal } from '../../convex/_generated/api.js';
-import { identity, seedAuthorization, setup, type TestConvex } from '../convex/helpers.js';
+import {
+  identity,
+  seedAuthorization,
+  seedCredentialVersion,
+  setup,
+  type TestConvex,
+} from '../convex/helpers.js';
 
 const NOW = 1_700_000_000_000;
 const PRODUCT = 'arma-system-360';
@@ -79,6 +85,7 @@ async function seedActive(
   for (const to of ['REVIEWED', 'APPROVED', 'PROVISIONED', 'VERIFIED', 'ACTIVE']) {
     await op.mutation(internal.productOnboardings.advanceState, { onboardingId: id, to });
   }
+  await seedCredentialVersion(op, CRED_REF, SERVICE);
   return id;
 }
 

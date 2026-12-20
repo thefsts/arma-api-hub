@@ -231,7 +231,17 @@ http.route({
     const now = num(body, 'now');
     if (now === null) return errorResponse('INVALID_NOW', 400);
     const leaseOwner = str(body, 'leaseOwner') ?? queueActor();
-    const leaseMs = num(body, 'leaseMs') ?? 60_000;
+    // SEC-02: a non-positive / non-integer lease is rejected at the HTTP
+    // boundary with a bounded 4xx BEFORE any read or patch of a job row. The
+    // mutation's own validation stays as defence in depth.
+    let leaseMs = 60_000;
+    if (body['leaseMs'] !== undefined) {
+      const parsedLease = num(body, 'leaseMs');
+      if (parsedLease === null || parsedLease < 1) {
+        return errorResponse('INVALID_LEASE', 400);
+      }
+      leaseMs = parsedLease;
+    }
     const partition = optionalPartition(body);
     if (partition === null) return errorResponse('INVALID_PARTITION', 400);
 
@@ -264,6 +274,38 @@ http.route({
       },
       200,
     );
+  }),
+});
+
+http.route({
+  path: '/queue/reschedule',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_QUEUE_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const jobId = str(body, 'jobId');
+    if (jobId === null) return errorResponse('INVALID_JOB_ID', 400);
+    const attempt = num(body, 'attempt');
+    const availableAt = num(body, 'availableAt');
+    if (attempt === null || availableAt === null) {
+      return errorResponse('INVALID_RETRY', 400);
+    }
+    const leaseOwner = str(body, 'leaseOwner') ?? undefined;
+    try {
+      const result = await ctx.runMutation(internal.jobQueue.reschedule, {
+        jobId,
+        attempt,
+        availableAt,
+        ...(leaseOwner !== undefined ? { leaseOwner } : {}),
+        actor: queueActor(),
+      });
+      return jsonResponse(result, 200);
+    } catch {
+      return errorResponse('RESCHEDULE_REJECTED', 409);
+    }
   }),
 });
 

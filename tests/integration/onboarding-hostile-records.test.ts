@@ -22,7 +22,13 @@ import { describe, expect, it } from 'vitest';
 import { internal } from '../../convex/_generated/api.js';
 import type { Doc } from '../../convex/_generated/dataModel.js';
 import { decideRouting, type ProductOnboardingRecord } from '../../convex/lib/productRouting.js';
-import { identity, seedAuthorization, setup, type TestConvex } from '../convex/helpers.js';
+import {
+  identity,
+  seedAuthorization,
+  seedCredentialVersion,
+  setup,
+  type TestConvex,
+} from '../convex/helpers.js';
 
 const NOW = 1_700_000_000_000;
 const PRODUCT = 'arma-system-360';
@@ -82,6 +88,11 @@ async function insertOnboarding(
     createdAt: NOW,
     updatedAt: NOW,
   };
+  // SEC-01: the routing gate requires an ACTIVE provisioned credential version
+  // bound to the service identity. Seed the credential that the base record
+  // references; hostile overrides (blank/foreign credentialReference) still
+  // fail closed because they will not match this provisioned key.
+  await seedCredentialVersion(t, CRED_REF, SERVICE);
   await t.run(async (ctx) => {
     await ctx.db.insert('productOnboardings', { ...base, ...over });
   });

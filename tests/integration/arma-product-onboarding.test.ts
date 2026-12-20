@@ -22,7 +22,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { internal } from '../../convex/_generated/api.js';
-import { identity, seedAuthorization, setup, type TestConvex } from '../convex/helpers.js';
+import {
+  identity,
+  seedAuthorization,
+  seedCredentialVersion,
+  setup,
+  type TestConvex,
+} from '../convex/helpers.js';
 import {
   FORBIDDEN_SHORTCUTS,
   ROUTING_ENVIRONMENTS,
@@ -101,6 +107,7 @@ async function activate(
   for (const to of ['REVIEWED', 'APPROVED', 'PROVISIONED', 'VERIFIED', 'ACTIVE']) {
     await router.mutation(internal.productOnboardings.advanceState, { onboardingId, to });
   }
+  await seedCredentialVersion(router, CRED_REF, ROUTING_IDENTITY);
 }
 
 /** A well-formed routing request for ARMA. */

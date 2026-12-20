@@ -543,6 +543,23 @@ async function evaluateRoute(ctx: QueryCtx, args: RouteArgs) {
     };
   }
 
+  // 1a. Credential authority (SEC-01). A credential reference is only usable
+  //     when it resolves to a PROVISIONED, ACTIVE credential version bound to
+  //     THIS service identity. The absence of a provisioned version is a
+  //     denial, never a pass: an unprovisioned reference must never be
+  //     forwarded to a destination. A reference that has been retired (or is
+  //     still PENDING activation) is equally unusable.
+  const activeCredential = credentials.some(
+    (c) => c.state === 'ACTIVE' && c.serviceId === serviceId && c.keyId === credentialReference,
+  );
+  if (!activeCredential) {
+    return {
+      allowed: false as const,
+      code: 'AUTHENTICATION_FAILED' as const,
+      disposition: 'TERMINAL' as const,
+    };
+  }
+
   // 2. Service-scoped kill switch.
   const serviceSwitches = await ctx.db
     .query('killSwitches')

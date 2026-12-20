@@ -71,11 +71,20 @@ export async function processJob<T>(
 
   if (canAutoRetry(failureClass) && backoff.allowed) {
     const nextAvailableAt = now + (backoff.delayMs ?? 0);
-    await queue.enqueue({
+    const retried: Job<T> = {
       ...job,
       attempt: backoff.nextAttempt ?? job.attempt + 1,
       availableAt: nextAvailableAt,
-    });
+    };
+    // Prefer the dedicated, lease-fenced retry transition when the queue
+    // supports it; fall back to re-enqueueing the job with the advanced
+    // attempt (the durable queue treats a strictly-greater attempt on the same
+    // identity as the retry transition, never as a replay).
+    if (typeof queue.reschedule === 'function') {
+      await queue.reschedule(retried);
+    } else {
+      await queue.enqueue(retried);
+    }
     return { status: 'RETRIED', nextAvailableAt };
   }
 

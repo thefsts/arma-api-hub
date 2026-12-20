@@ -27,7 +27,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { internal } from '../../convex/_generated/api.js';
-import { identity, seedAuthorization, setup, type TestConvex } from '../convex/helpers.js';
+import {
+  identity,
+  seedAuthorization,
+  seedCredentialVersion,
+  setup,
+  type TestConvex,
+} from '../convex/helpers.js';
 
 const QUEUE_TOKEN = 'synthetic-queue-token-0001'; // never a production value
 const GATE_TOKEN = 'synthetic-gate-token-0002'; // never a production value
@@ -134,6 +140,7 @@ async function activeOnboarding(t: TestConvex): Promise<void> {
   for (const to of ['REVIEWED', 'APPROVED', 'PROVISIONED', 'VERIFIED', 'ACTIVE']) {
     await router.mutation(internal.productOnboardings.advanceState, { onboardingId, to });
   }
+  await seedCredentialVersion(t, CRED_REF, ROUTING_IDENTITY);
 }
 
 // ============================================================================

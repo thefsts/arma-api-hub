@@ -578,6 +578,22 @@ export class HttpDurableQueue<T = unknown> implements Queue<T> {
     return this.deps.leaseOwner !== undefined ? { leaseOwner: this.deps.leaseOwner } : {};
   }
 
+  /**
+   * Durable retry transition (DQ-04 / DQ-05). The dedicated `/queue/reschedule`
+   * endpoint advances `attempt`, sets `availableAt` to the backoff instant and
+   * returns the row to READY — or dead-letters it when the attempt budget is
+   * exhausted. The lease fence is presented so a stale worker cannot
+   * reschedule a job that now belongs to another worker.
+   */
+  async reschedule(job: Job<T>): Promise<void> {
+    await this.call('/reschedule', {
+      jobId: job.jobId,
+      attempt: job.attempt,
+      availableAt: job.availableAt,
+      ...this.fence(),
+    });
+  }
+
   async ack(jobId: string): Promise<void> {
     await this.call('/ack', { jobId, ...this.fence() });
   }

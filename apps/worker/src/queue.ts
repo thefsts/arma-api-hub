@@ -19,6 +19,18 @@ export interface Queue<T = unknown> {
   enqueue(job: Job<T>): Promise<void>;
   /** Reserve the next available job, or null when none is ready. */
   reserve(now: number): Promise<Job<T> | null>;
+  /**
+   * Schedule a durable retry for a job that failed CLEAN_RETRYABLE.
+   *
+   * This is the preferred retry transition: on the durable queue it is a
+   * dedicated, lease-fenced transition that advances `attempt`, sets
+   * `availableAt` to the backoff instant and returns the row to READY (or
+   * dead-letters it when the attempt budget is exhausted).
+   *
+   * Optional so that a queue which only supports `enqueue` still works — the
+   * processor falls back to re-enqueueing the job with the advanced attempt.
+   */
+  reschedule?(job: Job<T>): Promise<void>;
   ack(jobId: string): Promise<void>;
   /** Move a job to the dead-letter queue after exhausting attempts. */
   deadLetter(job: Job<T>, reason: string): Promise<void>;
@@ -60,6 +72,13 @@ export class InMemoryQueue<T = unknown> implements Queue<T> {
     if (!job) return null;
     this.inFlight.set(job.jobId, job);
     return job;
+  }
+
+  async reschedule(job: Job<T>): Promise<void> {
+    // The reserved copy is replaced by the retried copy at the backoff instant.
+    this.inFlight.delete(job.jobId);
+    this.ready.push(job);
+    this.ready.sort((a, b) => a.availableAt - b.availableAt);
   }
 
   async ack(jobId: string): Promise<void> {

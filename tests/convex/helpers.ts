@@ -87,3 +87,31 @@ export async function seedGlobalAdmin(t: TestConvex): Promise<void> {
     environments: ['DEVELOPMENT', 'PREVIEW', 'PRODUCTION'],
   });
 }
+
+/**
+ * Seed a provisioned credential version for a credential reference.
+ *
+ * SEC-01: the routing gate only admits a route whose `credentialReference`
+ * resolves to a PROVISIONED, ACTIVE credential version bound to the service
+ * identity. A fixture that registers an ACTIVE onboarding must therefore also
+ * provision the credential it references — otherwise the gate (correctly)
+ * denies with `AUTHENTICATION_FAILED`.
+ */
+export async function seedCredentialVersion(
+  t: Pick<TestConvex, 'run'>,
+  keyId: string,
+  serviceId: string,
+  state: 'PENDING' | 'ACTIVE' | 'RETIRED' | 'REVOKED' = 'ACTIVE',
+): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.insert('credentialVersions', {
+      serviceId,
+      keyId,
+      version: 1,
+      state,
+      algorithm: 'HMAC-SHA256',
+      createdAt: 1_700_000_000_000,
+      ...(state === 'ACTIVE' ? { activatedAt: 1_700_000_000_000 } : {}),
+    });
+  });
+}

@@ -36,6 +36,7 @@
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
+import type { Id } from './_generated/dataModel';
 import { fail } from './lib/errors';
 import { writeAuditEvent } from './lib/audit';
 import { jobQueueDoc } from './lib/returns';
@@ -164,6 +165,98 @@ function requireCompletePartition(
   }
 }
 
+// --- durable retry transition (DQ-04 / DQ-05) ------------------------------
+
+type RetryRow = {
+  _id: Id<'jobQueue'>;
+  jobId: string;
+  status: JobQueueStatus;
+  attempt: number;
+  maxAttempts: number;
+};
+
+/**
+ * Apply the bounded retry transition on the DURABLE row.
+ *
+ * This is the single place a `CLEAN_RETRYABLE` failure is scheduled. It is
+ * shared by the dedicated fenced `reschedule` mutation (the worker's preferred
+ * path) and by `enqueue`'s retry branch (the compatibility path over
+ * `POST /queue/jobs`).
+ *
+ * Guarantees:
+ *   * TERMINAL / QUARANTINED rows are never resurrected by a retry.
+ *   * `attempt` advances exactly once per failed attempt and is visible on the
+ *     durable row (DQ-04).
+ *   * `availableAt` is set to the backoff instant and the row returns to READY
+ *     so a later `reserve` at/after that instant can claim it (DQ-04).
+ *   * A retry that would reach or exceed `maxAttempts` is NOT scheduled: the
+ *     row is DEAD_LETTERED with a bounded reason and can never be reserved
+ *     again (DQ-05).
+ *   * The retry budget is distinct from `leaseRecoveries`: a lease recovery is
+ *     a crash-recovery counter, never a retry.
+ */
+async function applyRetryTransition(
+  ctx: MutationCtx,
+  row: RetryRow,
+  input: { attempt: number; availableAt: number; actor: string },
+): Promise<{ jobId: string; status: JobQueueStatus }> {
+  if (row.status === 'ACKED' || row.status === 'DEAD_LETTERED' || row.status === 'QUARANTINED') {
+    return { jobId: row.jobId, status: row.status };
+  }
+
+  const now = Date.now();
+
+  if (input.attempt >= row.maxAttempts) {
+    await ctx.db.patch(row._id, {
+      status: 'DEAD_LETTERED',
+      attempt: input.attempt,
+      reason: 'MAX_ATTEMPTS_EXHAUSTED',
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      completedAt: now,
+      updatedAt: now,
+    });
+    await writeAuditEvent(ctx, {
+      actor: input.actor,
+      action: 'jobQueue.retry_exhausted',
+      targetType: 'jobQueue',
+      targetId: row.jobId,
+      outcome: 'FAILURE',
+      metadata: {
+        status: 'DEAD_LETTERED',
+        reason: 'MAX_ATTEMPTS_EXHAUSTED',
+        attempt: input.attempt,
+        maxAttempts: row.maxAttempts,
+      },
+    });
+    return { jobId: row.jobId, status: 'DEAD_LETTERED' as const };
+  }
+
+  await ctx.db.patch(row._id, {
+    status: 'READY',
+    attempt: input.attempt,
+    availableAt: input.availableAt,
+    reason: 'RETRY_SCHEDULED',
+    leaseOwner: undefined,
+    leaseExpiresAt: undefined,
+    updatedAt: now,
+  });
+  await writeAuditEvent(ctx, {
+    actor: input.actor,
+    action: 'jobQueue.retry_scheduled',
+    targetType: 'jobQueue',
+    targetId: row.jobId,
+    outcome: 'SUCCESS',
+    metadata: {
+      status: 'READY',
+      attempt: input.attempt,
+      maxAttempts: row.maxAttempts,
+      availableAt: input.availableAt,
+    },
+  });
+  return { jobId: row.jobId, status: 'READY' as const };
+}
+
 // --- enqueue ----------------------------------------------------------------
 
 export const enqueue = internalMutation({
@@ -215,6 +308,27 @@ export const enqueue = internalMutation({
           jobId: args.jobId,
         });
       }
+
+      // DQ-04 / DQ-05 (compatibility path).
+      //
+      // A repeat `jobId` with the SAME identity and a STRICTLY GREATER attempt
+      // is the worker's retry re-enqueue after a `CLEAN_RETRYABLE` failure, not
+      // an idempotent replay. It is applied as the bounded retry transition on
+      // the durable row. An equal-or-lower attempt remains a pure replay and
+      // returns the existing row unchanged.
+      //
+      // The dedicated `reschedule` mutation below is the preferred, strictly
+      // lease-fenced path; this branch keeps the `POST /queue/jobs` contract
+      // correct for callers that re-enqueue to retry.
+      if (args.attempt > existing.attempt) {
+        const transitioned = await applyRetryTransition(ctx, existing, {
+          attempt: args.attempt,
+          availableAt: args.availableAt,
+          actor: args.actor,
+        });
+        return { jobId: transitioned.jobId, created: false, status: transitioned.status };
+      }
+
       return { jobId: existing.jobId, created: false, status: existing.status };
     }
 
@@ -253,25 +367,91 @@ export const enqueue = internalMutation({
   },
 });
 
+// --- reschedule (durable retry, fenced) -------------------------------------
+
+/**
+ * The dedicated, lease-fenced durable retry transition (DQ-04 / DQ-05).
+ *
+ * The worker calls this on a `CLEAN_RETRYABLE` failure. It is the preferred
+ * path because the retry transition has its own audited, fenced surface and
+ * `enqueue` stays a pure idempotent replay for equal attempts.
+ *
+ * The transition is only applied by the worker that currently holds the lease:
+ * a stale worker whose lease expired and was reclaimed cannot reschedule a job
+ * that now belongs to another worker.
+ */
+export const reschedule = internalMutation({
+  args: {
+    jobId: v.string(),
+    attempt: v.number(),
+    availableAt: v.number(),
+    leaseOwner: v.optional(v.string()),
+    actor: v.string(),
+  },
+  returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.actor, 'actor');
+    requireNonNegativeInteger(args.attempt, 'attempt');
+    requireNonNegativeInteger(args.availableAt, 'availableAt');
+    const row = await findByJobId(ctx, args.jobId);
+    if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
+
+    // A retry transition must strictly advance the attempt. An equal-or-lower
+    // attempt is a replay, not a retry, and never rewinds the durable row.
+    if (args.attempt <= row.attempt) {
+      return { jobId: row.jobId, status: row.status };
+    }
+
+    // Strict lease fence: only the current lease holder may reschedule.
+    assertLeaseFence(row, args.leaseOwner);
+
+    return await applyRetryTransition(ctx, row, {
+      attempt: args.attempt,
+      availableAt: args.availableAt,
+      actor: args.actor,
+    });
+  },
+});
+
 // --- reserve ----------------------------------------------------------------
 
 /**
  * Reclaim jobs whose lease expired (worker crash). A reclaimed job returns to
  * READY without consuming a retry attempt; after `maxAttempts` recoveries the
  * job is dead-lettered so a poison job cannot loop forever.
+ *
+ * ISOLATION BOUNDARY: when the caller supplies a tenant/environment partition,
+ * recovery is SCOPED to that partition. A partition-scoped reservation must not
+ * sweep — and must not mutate — another partition's expired leases: that would
+ * let one tenant's worker observe and rewrite another tenant's queue state.
+ * Only an unscoped (operator) sweep recovers across partitions.
  */
 async function reclaimExpiredLeases(
   ctx: MutationCtx,
   now: number,
   actor: string,
   limit: number,
+  partition?: { tenantId: string; environment: string },
 ): Promise<number> {
-  const expired = await ctx.db
-    .query('jobQueue')
-    .withIndex('by_status_leaseExpiresAt', (q) =>
-      q.eq('status', 'IN_FLIGHT').lte('leaseExpiresAt', now),
-    )
-    .take(limit);
+  const expired =
+    partition !== undefined
+      ? await ctx.db
+          .query('jobQueue')
+          .withIndex('by_tenantId_environment_status_leaseExpiresAt', (q) =>
+            q
+              .eq('tenantId', partition.tenantId)
+              .eq('environment', partition.environment)
+              .eq('status', 'IN_FLIGHT')
+              .lte('leaseExpiresAt', now),
+          )
+          .take(limit)
+      : await ctx.db
+          .query('jobQueue')
+          .withIndex('by_status_leaseExpiresAt', (q) =>
+            q.eq('status', 'IN_FLIGHT').lte('leaseExpiresAt', now),
+          )
+          .take(limit);
 
   let reclaimed = 0;
   for (const row of expired) {
@@ -292,7 +472,12 @@ async function reclaimExpiredLeases(
         targetType: 'jobQueue',
         targetId: row.jobId,
         outcome: 'FAILURE',
-        metadata: { reason: 'LEASE_EXPIRED_MAX_RECOVERIES', attempt: row.attempt },
+        metadata: {
+          reason: 'LEASE_EXPIRED_MAX_RECOVERIES',
+          attempt: row.attempt,
+          tenantId: row.tenantId,
+          environment: row.environment,
+        },
       });
     } else {
       await ctx.db.patch(row._id, {
@@ -310,7 +495,12 @@ async function reclaimExpiredLeases(
         targetType: 'jobQueue',
         targetId: row.jobId,
         outcome: 'SUCCESS',
-        metadata: { reason: 'LEASE_EXPIRED', attempt: row.attempt },
+        metadata: {
+          reason: 'LEASE_EXPIRED',
+          attempt: row.attempt,
+          tenantId: row.tenantId,
+          environment: row.environment,
+        },
       });
       reclaimed += 1;
     }
@@ -339,11 +529,25 @@ export const reserve = internalMutation({
     if (args.environment !== undefined) requireNonEmpty(args.environment, 'environment');
     requireCompletePartition(args.tenantId, args.environment);
 
-    // Crash recovery: reclaim expired leases before handing out new work.
-    await reclaimExpiredLeases(ctx, args.now, args.actor, MAX_SWEEP);
-
     const scopedTenant = args.tenantId;
     const scopedEnvironment = args.environment;
+
+    // Crash recovery: reclaim expired leases before handing out new work.
+    //
+    // ISOLATION BOUNDARY: a partition-scoped reservation recovers ONLY its own
+    // partition. The previous implementation ran a global expired-lease sweep
+    // inside every scoped reservation, which let one tenant's worker mutate
+    // (reclaim or dead-letter) another tenant's in-flight jobs. Only an
+    // unscoped operator sweep recovers across partitions.
+    await reclaimExpiredLeases(
+      ctx,
+      args.now,
+      args.actor,
+      MAX_SWEEP,
+      scopedTenant !== undefined && scopedEnvironment !== undefined
+        ? { tenantId: scopedTenant, environment: scopedEnvironment }
+        : undefined,
+    );
 
     const candidate =
       scopedTenant !== undefined && scopedEnvironment !== undefined

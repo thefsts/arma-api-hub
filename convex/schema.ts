@@ -834,5 +834,15 @@ export default defineSchema({
       'environment',
       'status',
       'enqueuedAt',
+    ])
+    // Partition-scoped expired-lease recovery. A reservation scoped to one
+    // tenant/environment partition must never sweep (or reclaim) another
+    // partition's expired leases; this index bounds the recovery query to the
+    // caller's own partition.
+    .index('by_tenantId_environment_status_leaseExpiresAt', [
+      'tenantId',
+      'environment',
+      'status',
+      'leaseExpiresAt',
     ]),
 });

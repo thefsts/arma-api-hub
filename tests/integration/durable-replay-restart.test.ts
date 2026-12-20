@@ -36,6 +36,7 @@ import {
   GLOBAL_ADMIN,
   identity,
   seedAuthorization,
+  seedCredentialVersion,
   seedGlobalAdmin,
   setup,
   type TestConvex,
@@ -103,6 +104,7 @@ async function activeSetup(t: TestConvex): Promise<{ router: Router }> {
   for (const to of ['REVIEWED', 'APPROVED', 'PROVISIONED', 'VERIFIED', 'ACTIVE']) {
     await router.mutation(internal.productOnboardings.advanceState, { onboardingId, to });
   }
+  await seedCredentialVersion(t, CRED_REF, ROUTING_IDENTITY);
   await router.mutation(internal.costVendors.registerSubscription, {
     connectorId: CONNECTOR_ID,
     vendorId: VENDOR_ID,

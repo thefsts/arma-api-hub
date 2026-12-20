@@ -14,7 +14,13 @@ import { describe, expect, it } from 'vitest';
 
 import { internal } from '../../convex/_generated/api.js';
 import type { Doc } from '../../convex/_generated/dataModel.js';
-import { identity, seedAuthorization, setup, type TestConvex } from '../convex/helpers.js';
+import {
+  identity,
+  seedAuthorization,
+  seedCredentialVersion,
+  setup,
+  type TestConvex,
+} from '../convex/helpers.js';
 
 const NOW = 1_700_000_000_000;
 const PRODUCT = 'arma-system-360';
@@ -189,6 +195,9 @@ describe('S6.2 — >10 siblings across other environments do not confuse the exa
   it('route resolves the exact PRODUCTION binding even with >10 DEVELOPMENT siblings', async () => {
     const t = setup();
     const router = await seedRouter(t);
+    // SEC-01: the exact PRODUCTION binding's credential reference must resolve
+    // to an ACTIVE provisioned credential version for the service identity.
+    await seedCredentialVersion(t, CRED_REF, SERVICE);
     await t.run(async (ctx) => {
       for (let i = 0; i < SIBLINGS - 1; i += 1) {
         await ctx.db.insert(
