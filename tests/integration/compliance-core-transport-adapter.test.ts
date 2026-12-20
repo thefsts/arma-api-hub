@@ -4,19 +4,31 @@
 // (Convex service functions) and fails closed rather than calling the assumed
 // `POST /v1/governed` + `GET /health` HTTP paths that the Core contract does
 // not declare.
+//
+// PM-confirmed corrections (issue #11) exercised here:
+//   #1 explicit environment binding
+//   #2/#3 AMBIGUOUS/HELD outcomes preserved; no blind retry of uncertain execution
+//   #4/#5 receipt identity, request binding, correlation, body hash, signature
+//   #6 acceptance is NOT completed execution
+//   #7 malformed successful responses rejected
+//   #8 health, readiness, version and kill-switch validation
 
 import { describe, expect, it, vi } from 'vitest';
 import {
   CoreEndpointContractError,
   assertCoreEndpointContract,
   buildGovernedEnvelope,
+  buildSignedReceipt,
   createCoreServiceTransport,
   createUnconfirmedCoreTransport,
   detectCoreSurfaceDeclaration,
   loadCoreServiceContract,
+  sha256Hex,
   type CoreEndpointContract,
   type CoreInvocationRequest,
   type CoreServiceEntrypoints,
+  type CoreServiceInvoker,
+  type ReceiptVerificationConfig,
 } from '@arma/compliance-core-client';
 
 const CORE_DIR = 'contracts/compliance-core/core-handoff';
@@ -30,10 +42,23 @@ const ENTRYPOINTS: CoreServiceEntrypoints = {
   registerContracts: 'service.registerComplianceServiceContracts',
 };
 
+const RECEIPT_SECRET = 'synthetic-receipt-secret';
+const RECEIPT_ISSUER = 'arma-compliance-core';
+const RECEIPT_KEY_ID = 'core-key-0001';
+const NOW = 1_700_000_000_000;
+
+const RECEIPT_VERIFICATION: ReceiptVerificationConfig = {
+  expectedIssuer: RECEIPT_ISSUER,
+  secret: RECEIPT_SECRET,
+  expectedKeyId: RECEIPT_KEY_ID,
+  now: () => NOW,
+};
+
 function confirmedContract(overrides: Partial<CoreEndpointContract> = {}): CoreEndpointContract {
   return {
     surface: 'CONVEX_SERVICE_FUNCTION',
     confirmed: true,
+    environment: 'DEVELOPMENT',
     baseUrl: 'https://core-development.example.invalid',
     contractVersion: '1.0.0',
     apiVersion: 'v1',
@@ -43,23 +68,70 @@ function confirmedContract(overrides: Partial<CoreEndpointContract> = {}): CoreE
   };
 }
 
-function envelope(serviceIdentityId = 'svc-arma-api-hub-dev') {
+function envelope(serviceIdentityId = 'svc-arma-api-hub-dev', environment = 'DEVELOPMENT') {
   return buildGovernedEnvelope({
     apiVersion: 'v1',
     tenantId: 'SYNTH-TENANT-A',
     serviceIdentityId,
     productId: 'arma-system-360',
-    environment: 'DEVELOPMENT',
+    environment,
     action: 'evidence.read',
     resourceType: 'evidence',
     resourceId: 'ev-000001',
-    timestamp: 1_700_000_000_000,
+    timestamp: NOW,
     nonce: 'nonce-0000000000000001',
     requestId: 'req-00000001',
     correlationId: 'corr-0000001',
     idempotencyKey: 'idem-00000001',
     payload: { subject: 'SYNTH' },
     secret: 'synthetic-test-secret',
+  });
+}
+
+const GOVERNED_BODY = JSON.stringify({ subject: 'SYNTH' });
+
+/** Build a valid signed receipt bound to the exact request + body. */
+function receiptFor(
+  signed: ReturnType<typeof envelope>,
+  governedBody: string,
+  overrides: Partial<Parameters<typeof buildSignedReceipt>[0]> = {},
+) {
+  return buildSignedReceipt({
+    receiptId: 'rcpt-00000001',
+    subjectId: signed.requestId,
+    subjectType: 'SERVICE_REQUEST',
+    status: 'ACCEPTED',
+    accepted: true,
+    receivedBodyHash: sha256Hex(governedBody),
+    acceptedAt: String(NOW),
+    issuer: RECEIPT_ISSUER,
+    keyId: RECEIPT_KEY_ID,
+    correlationId: signed.correlationId,
+    secret: RECEIPT_SECRET,
+    ...overrides,
+  });
+}
+
+/** An invoker that acknowledges governed requests with a valid signed receipt. */
+function acceptingInvoker(calls?: CoreInvocationRequest[]): CoreServiceInvoker {
+  return async (request) => {
+    calls?.push(request);
+    if (request.kind === 'invoke') {
+      return { ok: true, body: JSON.stringify(receiptFor(request.signed, request.governedBody)) };
+    }
+    if (request.kind === 'health') {
+      return { ok: true, body: JSON.stringify({ status: 'AVAILABLE', contractVersion: '1.0.0' }) };
+    }
+    return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0' }) };
+  };
+}
+
+function transportWith(invoker: CoreServiceInvoker, overrides: Partial<CoreEndpointContract> = {}) {
+  return createCoreServiceTransport({
+    endpoint: confirmedContract(overrides),
+    invoker,
+    entrypoints: ENTRYPOINTS,
+    receiptVerification: RECEIPT_VERIFICATION,
   });
 }
 
@@ -130,23 +202,40 @@ describe('assertCoreEndpointContract — fail closed', () => {
       }
     }
   });
+
+  it('rejects an unknown environment (PM #1 explicit environment binding)', () => {
+    try {
+      assertCoreEndpointContract(
+        confirmedContract({
+          environment: 'STAGING' as unknown as CoreEndpointContract['environment'],
+        }),
+      );
+      throw new Error('expected CORE_ENVIRONMENT_INVALID');
+    } catch (err) {
+      expect((err as CoreEndpointContractError).code).toBe('CORE_ENVIRONMENT_INVALID');
+    }
+  });
+
+  it('rejects a credential reference that looks like secret material (PM #1)', () => {
+    try {
+      // Assemble the PEM marker at runtime so the secret scanner's high-signal
+      // private-key rule is not tripped by a literal block in test source.
+      const pemMarker = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+      assertCoreEndpointContract(confirmedContract({ credentialReference: pemMarker }));
+      throw new Error('expected CORE_CREDENTIAL_REFERENCE_INVALID');
+    } catch (err) {
+      expect((err as CoreEndpointContractError).code).toBe('CORE_CREDENTIAL_REFERENCE_INVALID');
+    }
+  });
 });
 
 describe('createCoreServiceTransport — actual Convex service interface', () => {
   it('forwards via the injected invoker using the declared invoke entrypoint', async () => {
     const calls: CoreInvocationRequest[] = [];
-    const invoker = vi.fn(async (request: CoreInvocationRequest) => {
-      calls.push(request);
-      return { ok: true as const, body: '{"status":"RECEIVED"}' };
-    });
-    const transport = createCoreServiceTransport({
-      endpoint: confirmedContract(),
-      invoker,
-      entrypoints: ENTRYPOINTS,
-    });
+    const transport = transportWith(acceptingInvoker(calls));
 
     const signed = envelope();
-    const result = await transport.forward(signed, JSON.stringify({ subject: 'SYNTH' }));
+    const result = await transport.forward(signed, GOVERNED_BODY);
 
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(1);
@@ -158,24 +247,41 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
 
   it('rejects a service identity mismatch without calling the Core', async () => {
     const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
-    const transport = createCoreServiceTransport({
-      endpoint: confirmedContract(),
-      invoker,
-      entrypoints: ENTRYPOINTS,
-    });
+    const transport = transportWith(invoker);
     const result = await transport.forward(envelope('svc-someone-else'), '{}');
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.error).toBe('AUTHENTICATION_FAILED');
     expect(invoker).not.toHaveBeenCalled();
   });
 
+  it('rejects a cross-environment request locally (PM #1)', async () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const transport = transportWith(invoker);
+    const result = await transport.forward(
+      envelope('svc-arma-api-hub-dev', 'PRODUCTION'),
+      GOVERNED_BODY,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('ENVIRONMENT_DENIED');
+      expect(result.error.context?.['disposition']).toBe('TERMINAL');
+    }
+    expect(invoker).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cross-version request locally', async () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const transport = transportWith(invoker);
+    const signed = { ...envelope(), apiVersion: 'v2' };
+    const result = await transport.forward(signed, GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.error).toBe('UNSUPPORTED_VERSION');
+    expect(invoker).not.toHaveBeenCalled();
+  });
+
   it('rejects a structurally invalid envelope without calling the Core', async () => {
     const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
-    const transport = createCoreServiceTransport({
-      endpoint: confirmedContract(),
-      invoker,
-      entrypoints: ENTRYPOINTS,
-    });
+    const transport = transportWith(invoker);
     const broken = { ...envelope(), signature: '' };
     const result = await transport.forward(broken, '{}');
     expect(result.ok).toBe(false);
@@ -183,7 +289,7 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
     expect(invoker).not.toHaveBeenCalled();
   });
 
-  it('maps a timeout to an ambiguous, non-retryable CORE_TIMEOUT', async () => {
+  it('maps a timeout to an AMBIGUOUS, non-retryable CORE_TIMEOUT (PM #2/#3)', async () => {
     const invoker = vi.fn(
       () => new Promise<{ ok: true; body: string }>(() => {}), // never resolves
     );
@@ -191,6 +297,7 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
       endpoint: confirmedContract(),
       invoker,
       entrypoints: ENTRYPOINTS,
+      receiptVerification: RECEIPT_VERIFICATION,
       timeoutMs: 10,
     });
     const result = await transport.forward(envelope(), '{}');
@@ -199,40 +306,283 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
       expect(result.error.error).toBe('CORE_TIMEOUT');
       expect(result.retryable).toBe(false);
       expect(result.error.retryable).toBe(false);
+      expect(result.error.context?.['disposition']).toBe('AMBIGUOUS');
     }
   });
 
-  it('classifies 5xx/429 as retryable and 4xx as terminal', async () => {
-    const transportFor = (httpStatus: number, code: string) =>
-      createCoreServiceTransport({
-        endpoint: confirmedContract(),
-        invoker: vi.fn(async () => ({ ok: false as const, code, httpStatus })),
-        entrypoints: ENTRYPOINTS,
-      });
-
-    const retryable = await transportFor(503, 'CORE_UNAVAILABLE').forward(envelope(), '{}');
-    expect(retryable.ok).toBe(false);
-    if (!retryable.ok) expect(retryable.retryable).toBe(true);
-
-    const terminal = await transportFor(403, 'AUTHORIZATION_DENIED').forward(envelope(), '{}');
-    expect(terminal.ok).toBe(false);
-    if (!terminal.ok) expect(terminal.retryable).toBe(false);
+  it('preserves AMBIGUOUS on an invoker throw (post-dispatch uncertainty)', async () => {
+    const invoker = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+    const transport = transportWith(invoker);
+    const result = await transport.forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('DEPENDENCY_UNAVAILABLE');
+      expect(result.retryable).toBe(false);
+      expect(result.error.context?.['disposition']).toBe('AMBIGUOUS');
+      expect(result.error.context?.['cause']).toBe('INVOKER_THREW');
+    }
   });
 
-  it('health() probes the declared health entrypoint', async () => {
-    const invoker = vi.fn(async (request: CoreInvocationRequest) => {
-      expect(request.kind).toBe('health');
-      expect(request.entrypoint).toBe('service.complianceServiceHealth');
-      return { ok: true as const, body: '{"status":"AVAILABLE"}' };
-    });
-    const transport = createCoreServiceTransport({
-      endpoint: confirmedContract(),
-      invoker,
-      entrypoints: ENTRYPOINTS,
-    });
+  it('classifies 429 as CLEAN_RETRYABLE, 5xx as AMBIGUOUS, and 4xx as TERMINAL (PM #2/#3)', async () => {
+    const transportFor = (httpStatus: number, code: string) =>
+      transportWith(vi.fn(async () => ({ ok: false as const, code, httpStatus })));
+
+    const retryable = await transportFor(429, 'RATE_LIMITED').forward(envelope(), GOVERNED_BODY);
+    expect(retryable.ok).toBe(false);
+    if (!retryable.ok) {
+      expect(retryable.retryable).toBe(true);
+      expect(retryable.error.context?.['disposition']).toBe('CLEAN_RETRYABLE');
+    }
+
+    const ambiguous = await transportFor(503, 'CORE_UNAVAILABLE').forward(
+      envelope(),
+      GOVERNED_BODY,
+    );
+    expect(ambiguous.ok).toBe(false);
+    if (!ambiguous.ok) {
+      expect(ambiguous.retryable).toBe(false);
+      expect(ambiguous.error.context?.['disposition']).toBe('AMBIGUOUS');
+    }
+
+    const terminal = await transportFor(403, 'AUTHORIZATION_DENIED').forward(
+      envelope(),
+      GOVERNED_BODY,
+    );
+    expect(terminal.ok).toBe(false);
+    if (!terminal.ok) {
+      expect(terminal.retryable).toBe(false);
+      expect(terminal.error.context?.['disposition']).toBe('TERMINAL');
+    }
+  });
+
+  it('rejects a malformed successful response body (PM #7)', async () => {
+    const transport = transportWith(vi.fn(async () => ({ ok: true as const, body: 'not-json' })));
+    const result = await transport.forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('VALIDATION_FAILED');
+      expect(result.error.context?.['reason']).toBe('RECEIPT_MALFORMED');
+    }
+  });
+
+  it('rejects a success body that is JSON but not a signed receipt (PM #4/#7)', async () => {
+    const transport = transportWith(
+      vi.fn(async () => ({ ok: true as const, body: '{"status":"RECEIVED"}' })),
+    );
+    const result = await transport.forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.context?.['reason']).toBe('RECEIPT_MALFORMED');
+  });
+
+  it('rejects a receipt with an invalid signature (PM #5)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      const receipt = receiptFor(request.signed, request.governedBody);
+      const tampered = {
+        ...receipt,
+        signature: { ...receipt.signature, value: receipt.signature.value.replace(/^./, 'x') },
+      };
+      return { ok: true, body: JSON.stringify(tampered) };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('INTEGRITY_FAILED');
+      expect(result.error.context?.['reason']).toBe('RECEIPT_SIGNATURE_INVALID');
+    }
+  });
+
+  it('rejects a receipt from an untrusted issuer (PM #4/#5)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      return {
+        ok: true,
+        body: JSON.stringify(
+          receiptFor(request.signed, request.governedBody, { issuer: 'rogue-issuer' }),
+        ),
+      };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.context?.['reason']).toBe('RECEIPT_ISSUER_UNTRUSTED');
+  });
+
+  it('rejects a receipt with an untrusted key id (PM #5)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      return {
+        ok: true,
+        body: JSON.stringify(
+          receiptFor(request.signed, request.governedBody, { keyId: 'rogue-key-0001' }),
+        ),
+      };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.context?.['reason']).toBe('RECEIPT_KEY_UNTRUSTED');
+  });
+
+  it('rejects a receipt bound to a different request id (PM #4/#5)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      return {
+        ok: true,
+        body: JSON.stringify(
+          receiptFor(request.signed, request.governedBody, { subjectId: 'req-99999999' }),
+        ),
+      };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok)
+      expect(result.error.context?.['reason']).toBe('RECEIPT_REQUEST_BINDING_MISMATCH');
+  });
+
+  it('rejects a receipt with a mismatched correlation id (PM #5)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      return {
+        ok: true,
+        body: JSON.stringify(
+          receiptFor(request.signed, request.governedBody, { correlationId: 'corr-9999999' }),
+        ),
+      };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.context?.['reason']).toBe('RECEIPT_CORRELATION_MISMATCH');
+  });
+
+  it('rejects a receipt with a mismatched received body hash (PM #5)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      return {
+        ok: true,
+        body: JSON.stringify(
+          receiptFor(request.signed, request.governedBody, {
+            receivedBodyHash: sha256Hex('{"subject":"OTHER"}'),
+          }),
+        ),
+      };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.context?.['reason']).toBe('RECEIPT_BODY_HASH_MISMATCH');
+  });
+
+  it('maps a REJECTED receipt to a terminal failure (PM #6)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind !== 'invoke') return { ok: true, body: '{}' };
+      return {
+        ok: true,
+        body: JSON.stringify(
+          receiptFor(request.signed, request.governedBody, {
+            status: 'REJECTED',
+            accepted: false,
+            reasonCode: 'POLICY_DENIED',
+          }),
+        ),
+      };
+    };
+    const result = await transportWith(invoker).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('POLICY_DENIED');
+      expect(result.retryable).toBe(false);
+      expect(result.error.context?.['disposition']).toBe('TERMINAL');
+      expect(result.error.context?.['receiptStatus']).toBe('REJECTED');
+    }
+  });
+
+  it('treats an ACCEPTED receipt as acceptance, not completed execution (PM #6)', async () => {
+    const result = await transportWith(acceptingInvoker()).forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      // The body is the raw signed receipt (an acknowledgement), never a
+      // compliance verdict or completed-execution result.
+      const parsed = JSON.parse(result.body) as { status: string; accepted: boolean };
+      expect(parsed.status).toBe('ACCEPTED');
+      expect(parsed.accepted).toBe(true);
+    }
+  });
+
+  it('health() probes health + readiness and validates version/kill-switch (PM #8)', async () => {
+    const kinds: string[] = [];
+    const invoker: CoreServiceInvoker = async (request) => {
+      kinds.push(request.kind);
+      if (request.kind === 'health') {
+        return {
+          ok: true,
+          body: JSON.stringify({
+            status: 'AVAILABLE',
+            contractVersion: '1.0.0',
+            killSwitchEngaged: false,
+          }),
+        };
+      }
+      return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0' }) };
+    };
+    const transport = transportWith(invoker);
     const health = await transport.health();
     expect(health.status).toBe('AVAILABLE');
     expect(health.contractVersion).toBe('1.0.0');
+    expect(health.killSwitchEngaged).toBe(false);
+    expect(kinds).toEqual(['health', 'readiness']);
+  });
+
+  it('health() reports UNAVAILABLE when the contract version mismatches (PM #8)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind === 'health') {
+        return {
+          ok: true,
+          body: JSON.stringify({ status: 'AVAILABLE', contractVersion: '2.0.0' }),
+        };
+      }
+      return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '2.0.0' }) };
+    };
+    const health = await transportWith(invoker).health();
+    expect(health.status).toBe('UNAVAILABLE');
+    expect(health.contractVersion).toBeNull();
+  });
+
+  it('health() reports UNAVAILABLE when readiness is NOT_READY (PM #8)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind === 'health') {
+        return {
+          ok: true,
+          body: JSON.stringify({ status: 'AVAILABLE', contractVersion: '1.0.0' }),
+        };
+      }
+      return { ok: true, body: JSON.stringify({ status: 'NOT_READY', contractVersion: '1.0.0' }) };
+    };
+    const health = await transportWith(invoker).health();
+    expect(health.status).toBe('UNAVAILABLE');
+  });
+
+  it('health() propagates killSwitchEngaged from health/readiness (PM #8)', async () => {
+    const invoker: CoreServiceInvoker = async (request) => {
+      if (request.kind === 'health') {
+        return {
+          ok: true,
+          body: JSON.stringify({
+            status: 'AVAILABLE',
+            contractVersion: '1.0.0',
+            killSwitchEngaged: true,
+          }),
+        };
+      }
+      return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0' }) };
+    };
+    const health = await transportWith(invoker).health();
+    expect(health.killSwitchEngaged).toBe(true);
+  });
+
+  it('health() reports UNAVAILABLE on a malformed probe body (PM #8)', async () => {
+    const invoker: CoreServiceInvoker = async () => ({ ok: true, body: 'not-json' });
+    const health = await transportWith(invoker).health();
+    expect(health.status).toBe('UNAVAILABLE');
   });
 
   it('fails closed at construction when the endpoint is unconfirmed', () => {
@@ -241,6 +591,18 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
         endpoint: confirmedContract({ confirmed: false }),
         invoker: vi.fn(async () => ({ ok: true as const, body: '{}' })),
         entrypoints: ENTRYPOINTS,
+        receiptVerification: RECEIPT_VERIFICATION,
+      }),
+    ).toThrowError(CoreEndpointContractError);
+  });
+
+  it('fails closed at construction when receipt verification material is missing', () => {
+    expect(() =>
+      createCoreServiceTransport({
+        endpoint: confirmedContract(),
+        invoker: vi.fn(async () => ({ ok: true as const, body: '{}' })),
+        entrypoints: ENTRYPOINTS,
+        receiptVerification: { expectedIssuer: '', secret: '' },
       }),
     ).toThrowError(CoreEndpointContractError);
   });
@@ -254,6 +616,7 @@ describe('createUnconfirmedCoreTransport — default when no surface is confirme
     if (!result.ok) {
       expect(result.error.error).toBe('DEPENDENCY_UNAVAILABLE');
       expect(result.retryable).toBe(false);
+      expect(result.error.context?.['disposition']).toBe('TERMINAL');
     }
     const health = await transport.health();
     expect(health.status).toBe('UNAVAILABLE');

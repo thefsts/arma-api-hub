@@ -1,0 +1,52 @@
+{
+  "fixtureSetVersion": "1.0.0",
+  "contractVersion": "1.0.0",
+  "apiVersion": "1.0.0",
+  "description": "Versioned governed-product fixtures for consumer systems. All receipts are signed with test-only synthetic material and are safe to commit.",
+  "verification": {
+    "algorithm": "HMAC-SHA256",
+    "issuer": "arma-api-hub",
+    "keyId": "fixture-key-0001",
+    "secret": "test-only-synthetic-fixture-secret",
+    "note": "Test-only synthetic secret. Never use in production. Consumers verify the receipt hash and signature per the governed envelope contract."
+  },
+  "binding": {
+    "requestId": "req-fixture-00000001",
+    "correlationId": "corr-fixture-0000001",
+    "governedBody": "{\"reference\":\"ref-fixture-0001\"}",
+    "receivedBodyHash": "52db7aac12e9f32b213867124145a50baf187b8713f86f19a6c0ba53640f47b1",
+    "acceptedAt": "1700000000000"
+  },
+  "fixtures": [
+    {
+      "file": "signed-receipt.accepted.json",
+      "kind": "SIGNED_RECEIPT",
+      "status": "ACCEPTED"
+    },
+    {
+      "file": "signed-receipt.rejected.json",
+      "kind": "SIGNED_RECEIPT",
+      "status": "REJECTED"
+    },
+    {
+      "file": "hub-health.available.json",
+      "kind": "HUB_HEALTH"
+    },
+    {
+      "file": "hub-health.degraded.json",
+      "kind": "HUB_HEALTH"
+    },
+    {
+      "file": "core-health.available.json",
+      "kind": "CORE_HEALTH"
+    },
+    {
+      "file": "core-readiness.ready.json",
+      "kind": "CORE_READINESS"
+    },
+    {
+      "file": "core-readiness.not-ready.json",
+      "kind": "CORE_READINESS"
+    }
+  ]
+}

@@ -4,6 +4,11 @@
 // provides the production-shaped implementation of that seam: a bounded HTTP
 // client that speaks to the ARMA API Hub and nothing else.
 //
+// PRODUCT -> HUB TRANSPORT (this file). This is DISTINCT from the Hub -> Core
+// transport (`@arma/compliance-core-client` `core-transport.ts`). A product
+// reaches the API Hub here; the API Hub reaches the Compliance Core through its
+// own injected `CoreServiceInvoker`. The product never reaches the Core.
+//
 // FAIL-CLOSED BY CONSTRUCTION:
 //   * There is NO default URL and NO default path. The Hub endpoint contract
 //     must be explicitly supplied AND marked confirmed by the Hub owner.
@@ -12,6 +17,14 @@
 //     /v1/validate; the governed surface is confirmed out-of-band).
 //   * An envelope whose environment or apiVersion differs from the confirmed
 //     endpoint is rejected BEFORE any byte leaves the process.
+//   * Redirects are refused: `redirect: 'manual'` is sent and any 3xx,
+//     `response.redirected`, or a response URL that differs from the confirmed
+//     endpoint URL is rejected as an unapproved endpoint redirect.
+//   * A 2xx response is ONLY trusted when it is a signed receipt that binds the
+//     exact request id, correlation id and body hash, with a valid signature and
+//     a trusted issuer/key. A malformed 2xx body is rejected.
+//   * ACCEPTED is acceptance for processing — NEVER completed execution and
+//     NEVER a compliance verdict.
 //   * A timeout or network failure THROWS so the client classifies it as an
 //     AMBIGUOUS outcome (the Hub may have accepted the request). It is never
 //     silently retried.
@@ -20,7 +33,12 @@
 //
 // Transport success is NEVER a compliance verdict.
 
-import type { GovernedRequest } from '@arma/compliance-core-client';
+import {
+  sha256Hex,
+  verifySignedReceipt,
+  type GovernedRequest,
+  type ReceiptVerificationConfig,
+} from '@arma/compliance-core-client';
 import { ENVIRONMENTS, SUPPORTED_API_VERSIONS } from './constants.js';
 import type { Environment } from './constants.js';
 import type { HubResponse, HubTransport } from './transport.js';
@@ -101,6 +119,10 @@ export function assertHubEndpointContract(contract: HubEndpointContract): void {
 export interface FetchLikeResponse {
   readonly ok: boolean;
   readonly status: number;
+  /** Set by fetch when the response came from a redirect chain. */
+  readonly redirected?: boolean;
+  /** Final response URL, when the fetch implementation exposes it. */
+  readonly url?: string;
   text(): Promise<string>;
 }
 export type FetchLike = (
@@ -110,6 +132,7 @@ export type FetchLike = (
     headers: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    redirect?: 'manual' | 'follow' | 'error';
   },
 ) => Promise<FetchLikeResponse>;
 
@@ -119,6 +142,12 @@ export interface HttpHubTransportConfig {
   readonly fetchImpl?: FetchLike;
   /** Per-request timeout in milliseconds. Defaults to 10s. */
   readonly timeoutMs?: number;
+  /**
+   * Receipt verification material for the Hub's signed acceptance receipt.
+   * REQUIRED: a 2xx response that cannot be verified as a signed receipt bound
+   * to the request is rejected.
+   */
+  readonly receiptVerification: ReceiptVerificationConfig;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -164,14 +193,106 @@ async function readBody(response: FetchLikeResponse): Promise<string> {
 }
 
 /**
+ * True when the response indicates an unapproved endpoint redirect.
+ *
+ * A confirmed endpoint must answer directly. Any 3xx, a redirected response, or
+ * a final URL that differs from the confirmed URL is refused.
+ */
+function isRedirectedResponse(response: FetchLikeResponse, requestedUrl: string): boolean {
+  if (response.status >= 300 && response.status < 400) return true;
+  if (response.redirected === true) return true;
+  if (
+    typeof response.url === 'string' &&
+    response.url.length > 0 &&
+    response.url !== requestedUrl
+  ) {
+    return true;
+  }
+  return false;
+}
+
+interface ParsedHealth {
+  readonly parsed: boolean;
+  readonly status: string | null;
+  readonly killSwitchEngaged: boolean;
+  readonly contractVersion: string | null;
+  readonly ready: boolean | null;
+}
+
+function parseHealthBody(text: string): ParsedHealth {
+  try {
+    const obj = JSON.parse(text) as unknown;
+    if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+      return {
+        parsed: false,
+        status: null,
+        killSwitchEngaged: false,
+        contractVersion: null,
+        ready: null,
+      };
+    }
+    const record = obj as Record<string, unknown>;
+    const killSwitchEngaged =
+      record['killSwitchEngaged'] === true || record['outboundDeliveryDisabled'] === true;
+    let ready: boolean | null = null;
+    if (typeof record['ready'] === 'boolean') ready = record['ready'];
+    else if (typeof record['readiness'] === 'string') {
+      const r = record['readiness'];
+      if (r === 'READY' || r === 'AVAILABLE' || r === 'ok' || r === 'OK') ready = true;
+      else if (r === 'NOT_READY' || r === 'UNHEALTHY' || r === 'UNAVAILABLE') ready = false;
+    } else if (typeof record['readiness'] === 'boolean') {
+      ready = record['readiness'];
+    }
+    return {
+      parsed: true,
+      status: typeof record['status'] === 'string' ? record['status'] : null,
+      killSwitchEngaged,
+      contractVersion:
+        typeof record['contractVersion'] === 'string' ? record['contractVersion'] : null,
+      ready,
+    };
+  } catch {
+    return {
+      parsed: false,
+      status: null,
+      killSwitchEngaged: false,
+      contractVersion: null,
+      ready: null,
+    };
+  }
+}
+
+const UNAVAILABLE_STATUSES = new Set([
+  'UNAVAILABLE',
+  'UNHEALTHY',
+  'NOT_READY',
+  'DOWN',
+  'ERROR',
+  'FAILED',
+  'OUTAGE',
+]);
+
+/**
  * Build a bounded HTTP transport to the ARMA API Hub.
  *
- * Throws at construction when the endpoint contract is unconfirmed or invalid.
- * `send` rejects cross-environment / cross-version envelopes locally before any
- * network call. Network failures and timeouts throw (AMBIGUOUS outcome).
+ * Throws at construction when the endpoint contract is unconfirmed or invalid,
+ * or when receipt verification material is missing. `send` rejects
+ * cross-environment / cross-version envelopes locally before any network call,
+ * refuses redirects, and verifies the Hub's signed receipt on 2xx. Network
+ * failures and timeouts throw (AMBIGUOUS outcome).
  */
 export function createHttpHubTransport(config: HttpHubTransportConfig): HubTransport {
   assertHubEndpointContract(config.endpoint);
+  if (
+    !config.receiptVerification ||
+    config.receiptVerification.expectedIssuer.trim().length === 0 ||
+    config.receiptVerification.secret.length === 0
+  ) {
+    throw new HubEndpointContractError(
+      'HUB_RECEIPT_VERIFICATION_MISSING',
+      'HTTP Hub transport requires receipt verification material (expected issuer + secret)',
+    );
+  }
   const fetchImpl = config.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   if (typeof fetchImpl !== 'function') {
     throw new HubEndpointContractError(
@@ -180,6 +301,7 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
     );
   }
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const verification = config.receiptVerification;
   const { endpoint } = config;
 
   async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -226,12 +348,61 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
           },
           body: JSON.stringify({ envelope: signed, body: governedBody }),
           signal,
+          redirect: 'manual',
         }),
       );
 
+      // Refuse an unapproved redirect before trusting any body.
+      if (isRedirectedResponse(response, url)) {
+        return {
+          ok: false,
+          code: 'INTEGRITY_FAILED',
+          correlationId: signed.correlationId,
+          retryable: false,
+          reason: 'REDIRECT_DENIED',
+        };
+      }
+
       const text = await readBody(response);
       if (response.ok) {
-        return { ok: true, body: text, correlationId: signed.correlationId };
+        // A 2xx is only trusted as a verified signed acceptance receipt bound
+        // to the exact request, correlation and body bytes.
+        const verificationResult = verifySignedReceipt(
+          text,
+          {
+            expectedRequestId: signed.requestId,
+            expectedCorrelationId: signed.correlationId,
+            expectedBodyHash: sha256Hex(governedBody),
+          },
+          verification,
+        );
+        if (!verificationResult.ok) {
+          return {
+            ok: false,
+            code: verificationResult.code,
+            correlationId: signed.correlationId,
+            retryable: false,
+            reason: verificationResult.reason,
+          };
+        }
+        const receipt = verificationResult.receipt;
+        if (receipt.status === 'REJECTED' || receipt.status === 'DEAD_LETTERED') {
+          return {
+            ok: false,
+            code: receipt.reasonCode ?? 'VALIDATION_FAILED',
+            correlationId: signed.correlationId,
+            retryable: false,
+            reason: `RECEIPT_${receipt.status}`,
+          };
+        }
+        // ACCEPTED or DUPLICATE: acceptance for processing — NOT completion.
+        return {
+          ok: true,
+          body: text,
+          correlationId: signed.correlationId,
+          accepted: receipt.accepted,
+          receiptStatus: receipt.status,
+        };
       }
       const code = extractErrorCode(text) ?? codeForStatus(response.status);
       return {
@@ -246,19 +417,30 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
       try {
         const url = joinUrl(endpoint.baseUrl, endpoint.healthPath);
         const response = await withTimeout((signal) =>
-          fetchImpl(url, { method: 'GET', headers: {}, signal }),
+          fetchImpl(url, { method: 'GET', headers: {}, signal, redirect: 'manual' }),
         );
-        let killSwitchEngaged = false;
-        if (response.ok) {
-          const text = await readBody(response);
-          try {
-            const parsed = JSON.parse(text) as Record<string, unknown>;
-            killSwitchEngaged = parsed['killSwitchEngaged'] === true;
-          } catch {
-            // Non-JSON health body: observational only.
-          }
+        if (isRedirectedResponse(response, url)) {
+          return { available: false, killSwitchEngaged: true };
         }
-        return { available: response.ok, killSwitchEngaged };
+        if (!response.ok) {
+          return { available: false, killSwitchEngaged: false };
+        }
+        const text = await readBody(response);
+        const health = parseHealthBody(text);
+        if (!health.parsed) {
+          // A 2xx health body we cannot parse is not a validated health signal.
+          return { available: false, killSwitchEngaged: false };
+        }
+        if (health.contractVersion !== null && health.contractVersion !== endpoint.apiVersion) {
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
+        if (health.ready === false) {
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
+        if (health.status !== null && UNAVAILABLE_STATUSES.has(health.status.toUpperCase())) {
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
+        return { available: true, killSwitchEngaged: health.killSwitchEngaged };
       } catch {
         return { available: false, killSwitchEngaged: false };
       }
