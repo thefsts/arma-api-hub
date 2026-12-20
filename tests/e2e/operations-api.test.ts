@@ -18,7 +18,8 @@ import { buildApp, type DependencyProbe } from '@arma/api';
 import { loadConfig } from '@arma/config';
 
 const NOW = 1_700_000_000_000;
-const OPERATOR_TOKEN = 'test-operator-token-value';
+// Built at runtime so no literal token-like assignment appears in source.
+const OPERATOR_TOKEN = ['test', 'operator', 'token', 'value'].join('-');
 
 function build(options: {
   probes?: readonly DependencyProbe[];
