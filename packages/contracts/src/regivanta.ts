@@ -31,6 +31,7 @@ import {
   idempotencyKeySchema,
   opaqueIdSchema,
   schemaVersionSchema,
+  sha256HexSchema,
   timestampSchema,
 } from './primitives.js';
 import { componentKindSchema, operationalStateSchema } from './observability.js';
@@ -168,3 +169,162 @@ export type OperationalIncidentExport = z.infer<typeof operationalIncidentExport
 export type ServiceAvailabilityExport = z.infer<typeof serviceAvailabilityExportSchema>;
 export type OperationalAlertExport = z.infer<typeof operationalAlertExportSchema>;
 export type CostAttributionExport = z.infer<typeof costAttributionExportSchema>;
+
+/** Any API Hub -> REGIVANTA oversight export, discriminated by `eventType`. */
+export const regivantaExportSchema = z.discriminatedUnion('eventType', [
+  systemHealthExportSchema,
+  dependencyHealthExportSchema,
+  operationalIncidentExportSchema,
+  serviceAvailabilityExportSchema,
+  operationalAlertExportSchema,
+  costAttributionExportSchema,
+]);
+
+// ============================================================================
+// Durable operational delivery (outbox) contracts.
+//
+// An operational export is NOT "delivered" because it was handed to an
+// in-process buffer. It is durably ENQUEUED, then claimed under a lease,
+// attempted a bounded number of times, and finally ACKNOWLEDGED by the
+// receiving system. A delivery that may or may not have arrived is UNCERTAIN
+// and is retried with the SAME idempotencyKey so the receiver can deduplicate.
+//
+// The outbox is API Hub-owned transport state. It is NOT an enterprise
+// incident record and NOT a financial record: REGIVANTA owns incident
+// lifecycle, remediation, allocation and margin. API Hub owns the durable
+// evidence that it emitted a signal, and whether that signal was acknowledged.
+// ============================================================================
+
+/** Lifecycle of one outbox entry. Terminal states never re-enter PENDING. */
+export const operationalOutboxStatusSchema = z.enum([
+  'PENDING',
+  'IN_FLIGHT',
+  'DELIVERED',
+  'ACKNOWLEDGED',
+  'FAILED',
+  'ABANDONED',
+]);
+
+/** Outcome of one bounded delivery attempt. */
+export const deliveryAttemptOutcomeSchema = z.enum([
+  'DELIVERED',
+  'RETRYABLE_FAILURE',
+  'TERMINAL_FAILURE',
+  'UNCERTAIN',
+]);
+
+/** Delivery classification derived from an attempt outcome. */
+export const deliveryOutcomeClassSchema = z.enum(['CLEAN', 'RETRYABLE', 'TERMINAL', 'UNCERTAIN']);
+
+/**
+ * One durable outbox entry. `payloadJson` is the canonical, redacted JSON of a
+ * validated export envelope; `payloadDigest` is the SHA-256 of that exact
+ * string, so a receiver can prove the payload it received is the payload that
+ * was enqueued. No secret, credential, request body or tenant payload is ever
+ * present in the envelope.
+ */
+export const operationalOutboxEntrySchema = z.strictObject({
+  outboxId: opaqueIdSchema,
+  exportId: opaqueIdSchema,
+  eventType: z.enum([
+    'apiHub.systemHealthReported',
+    'apiHub.dependencyHealthReported',
+    'apiHub.operationalIncidentReported',
+    'apiHub.serviceAvailabilityReported',
+    'apiHub.operationalAlertRaised',
+    'apiHub.costAttributionProvided',
+  ]),
+  schemaVersion: schemaVersionSchema,
+  environment: environmentSchema,
+  correlationId: correlationIdSchema,
+  causationId: opaqueIdSchema.optional(),
+  idempotencyKey: idempotencyKeySchema,
+  payloadJson: z.string().min(2).max(8192),
+  payloadDigest: sha256HexSchema,
+  status: operationalOutboxStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().min(1).max(20),
+  nextAttemptAt: timestampSchema.optional(),
+  lastAttemptAt: timestampSchema.optional(),
+  lastErrorCode: z.string().max(64).optional(),
+  leaseOwner: z.string().max(120).optional(),
+  leaseExpiresAt: timestampSchema.optional(),
+  ackReference: z.string().max(120).optional(),
+  acknowledgedBy: z.string().max(120).optional(),
+  acknowledgedAt: timestampSchema.optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+  expiresAt: timestampSchema.optional(),
+  complianceClaim: z.literal('NONE'),
+  certificationClaim: z.literal('NONE'),
+});
+
+/** One recorded delivery attempt for an outbox entry. */
+export const operationalDeliveryAttemptSchema = z.strictObject({
+  attemptId: opaqueIdSchema,
+  outboxId: opaqueIdSchema,
+  exportId: opaqueIdSchema,
+  attemptNumber: z.number().int().min(1).max(20),
+  outcome: deliveryAttemptOutcomeSchema,
+  errorCode: z.string().max(64).optional(),
+  leaseOwner: z.string().max(120).optional(),
+  startedAt: timestampSchema,
+  finishedAt: timestampSchema,
+  environment: environmentSchema,
+});
+
+/**
+ * Acknowledgement of an operational export by the receiving system. One
+ * acknowledgement per exportId; a replay with the same idempotencyKey and
+ * ackReference is idempotent, and a replay with different content is a
+ * conflict, never a second acknowledgement.
+ */
+export const operationalExportAckSchema = z.strictObject({
+  ackId: opaqueIdSchema,
+  exportId: opaqueIdSchema,
+  outboxId: opaqueIdSchema,
+  idempotencyKey: idempotencyKeySchema,
+  acknowledgedBy: z.string().min(1).max(120),
+  ackReference: z.string().min(1).max(120),
+  acknowledgedAt: timestampSchema,
+  environment: environmentSchema,
+  correlationId: correlationIdSchema,
+  replayDigest: sha256HexSchema,
+  complianceClaim: z.literal('NONE'),
+  certificationClaim: z.literal('NONE'),
+});
+
+/** Result of an acknowledgement request, including replay handling. */
+export const operationalExportAckResultSchema = z.enum([
+  'ACKNOWLEDGED',
+  'ALREADY_ACKNOWLEDGED',
+  'NOT_FOUND',
+  'CONFLICT',
+]);
+
+/** Result of an enqueue request. A duplicate idempotencyKey is not a new entry. */
+export const operationalExportEnqueueResultSchema = z.enum(['ENQUEUED', 'EXISTING']);
+
+export type OperationalOutboxStatus = z.infer<typeof operationalOutboxStatusSchema>;
+export type DeliveryAttemptOutcome = z.infer<typeof deliveryAttemptOutcomeSchema>;
+export type DeliveryOutcomeClass = z.infer<typeof deliveryOutcomeClassSchema>;
+export type OperationalOutboxEntry = z.infer<typeof operationalOutboxEntrySchema>;
+export type OperationalDeliveryAttempt = z.infer<typeof operationalDeliveryAttemptSchema>;
+export type OperationalExportAck = z.infer<typeof operationalExportAckSchema>;
+export type OperationalExportAckResult = z.infer<typeof operationalExportAckResultSchema>;
+export type OperationalExportEnqueueResult = z.infer<typeof operationalExportEnqueueResultSchema>;
+
+/**
+ * Forbidden claim vocabulary for any operational export payload. A transport or
+ * health observation must never assert compliance, certification, security,
+ * approval, release or verification. `assertOutboxHonesty` rejects these.
+ */
+export const OUTBOX_FORBIDDEN_CLAIM_WORDS = [
+  'COMPLIANT',
+  'CERTIFIED',
+  'SECURE',
+  'APPROVED',
+  'RELEASED',
+  'VERIFIED',
+  'HEALTHY',
+] as const;

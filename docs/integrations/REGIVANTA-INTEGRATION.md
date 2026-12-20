@@ -53,6 +53,51 @@ Cost export records additionally carry `costEventId`, `vendorId`,
 `costStatus`, `billingPeriod`, `effectiveDate`, `auditRef`. They never carry
 `margin`, `profit`, `allocation`, `markup`, or any token/model field.
 
+## Durable operational delivery (outbox)
+
+Handing an envelope to an in-process buffer is **not** delivery. The outbox in
+`convex/observability.ts` is the durable transport record for outbound
+REGIVANTA exports; the pure state machine lives in
+`packages/observability/src/outbox.ts`. See
+`docs/operations/DURABLE-OPERATIONAL-DELIVERY.md` for the full lifecycle.
+
+| Concern | Implementation |
+| --- | --- |
+| Durable storage | `operationalOutbox`, `operationalOutboxAttempts`, `operationalExportAcks` (Convex) |
+| Enqueue (idempotent) | `observability.enqueueOperationalExport` — dedupes on `idempotencyKey`, then `exportId` |
+| Claim under lease | `observability.claimDueOperationalExports` — bounded lease, expired leases are reclaimable after restart |
+| Record attempt | `observability.recordOperationalDeliveryAttempt` — bounded `maxAttempts` (1..20), deterministic exponential backoff |
+| Acknowledge | `observability.acknowledgeOperationalExport` — one ack per `exportId`; replay with same key/reference is `ALREADY_ACKNOWLEDGED`, different content is `CONFLICT` |
+| Read / paginate | `observability.getOperationalExport`, `listOperationalOutbox` (Convex `.paginate()`), `listOperationalOutboxAttempts`, `listOperationalExportAcks` |
+| Retention | `observability.purgeExpiredOperationalOutbox` — purges only terminal entries past `expiresAt` |
+| Contracts | `operationalOutboxEntrySchema`, `operationalDeliveryAttemptSchema`, `operationalExportAckSchema`, `regivantaExportSchema` (discriminated union of the six exports) |
+
+Properties pinned by tests:
+
+- **Scoped auth.** Every outbox function requires a service scope, tenant scope
+  (when a tenant is present) and environment scope; a producer or reader for
+  another service is rejected with `FORBIDDEN`.
+- **Restart recovery.** An `IN_FLIGHT` entry whose lease expired is claimable
+  again; the attempt count is preserved, so retries stay bounded.
+- **Uncertain delivery.** An `UNCERTAIN` attempt outcome is retried with the
+  **same** `idempotencyKey` and `exportId`, so the receiver can deduplicate; it
+  never produces a second logical export or a second charge.
+- **Replay protection.** A duplicate acknowledgement is idempotent only when
+  key, reference and acknowledger match; otherwise it is a `CONFLICT`.
+- **Digest integrity.** `payloadDigest` is the SHA-256 of the exact
+  `payloadJson` string, computed by the trusted Node producer; Convex stores
+  both and never recomputes the digest.
+- **Honesty.** `payloadJson` is rejected if it contains any forbidden claim
+  word (`COMPLIANT`, `CERTIFIED`, `SECURE`, `APPROVED`, `RELEASED`, `VERIFIED`,
+  `HEALTHY`) or any secret-shaped key; payloads are size-bounded (8192 bytes).
+
+The in-process operational buffer in `apps/api/src/operations.ts` remains a
+bounded **read model only**. Every `/v1/operations/events` response labels its
+`durability` (`DURABLE` or `IN_PROCESS_NON_AUTHORITATIVE`) and `authoritative`
+flag; incident, reconciliation and spending-limit event kinds are refused with
+`503 DURABLE_STORE_REQUIRED` when no durable sink is configured. The buffer is
+never an authoritative incident or financial record.
+
 ## Dependency task for the PM (REGIVANTA side)
 
 The following must be confirmed by the REGIVANTA owner before any live export
@@ -79,8 +124,23 @@ is enabled. Until then, exports remain **disabled** (no outbound delivery).
    API Hub.
 9. **Environment isolation** — confirm development exports go only to the
    approved development REGIVANTA environment and never to production.
+10. **Acknowledgement contract** — confirm the receiving-side acknowledgement
+    shape and semantics: the `ackReference` REGIVANTA returns, that one
+    acknowledgement is emitted per `exportId`, and that a replayed
+    acknowledgement with the same `idempotencyKey` and `ackReference` is
+    idempotent. API Hub's `operationalExportAckSchema` and
+    `acknowledgeOperationalExport` are the API Hub-side half of this contract;
+    the REGIVANTA-side producer of acknowledgements does not exist yet.
 
-Until items 1–9 are confirmed, API Hub holds these contracts as the
+**Tracking:** the mission asked to reconcile against
+`https://github.com/thefsts/regivanta/issues/22`. That issue is **not
+reachable** with the API Hub delivery token (`gh issue view 22 --repo
+thefsts/regivanta` returns "Could not resolve to a Repository with the name
+'thefsts/regivanta'"). The receiving-side contract therefore remains
+unconfirmed; this is a **receiving-side blocker**, not something API Hub can
+resolve alone. No endpoint was invented and no live export is enabled.
+
+Until items 1–10 are confirmed, API Hub holds these contracts as the
 authoritative outbound shape and keeps outbound delivery disabled
 (`API_HUB_OUTBOUND_DELIVERY_DISABLED`).
 

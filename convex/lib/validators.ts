@@ -528,3 +528,83 @@ export const operationalMetricsInputValidator = v.object({
   complianceClaim: v.literal('NONE'),
   breaches: v.array(v.string()),
 });
+
+// ============================================================================
+// Durable operational delivery / outbox validators (Phase 9, Chat 3).
+//
+// An operational export is durable only when it is enqueued in persistent
+// storage, claimed under a lease, attempted a bounded number of times, and
+// acknowledged by the receiving system. The payload is stored as canonical
+// redacted JSON with a SHA-256 digest so the receiver can prove integrity.
+// ============================================================================
+
+/** Outbox lifecycle. Terminal states never re-enter PENDING. */
+export const operationalOutboxStatusValidator = v.union(
+  v.literal('PENDING'),
+  v.literal('IN_FLIGHT'),
+  v.literal('DELIVERED'),
+  v.literal('ACKNOWLEDGED'),
+  v.literal('FAILED'),
+  v.literal('ABANDONED'),
+);
+
+/** Outcome of one bounded delivery attempt. */
+export const deliveryAttemptOutcomeValidator = v.union(
+  v.literal('DELIVERED'),
+  v.literal('RETRYABLE_FAILURE'),
+  v.literal('TERMINAL_FAILURE'),
+  v.literal('UNCERTAIN'),
+);
+
+/** Closed set of API Hub -> REGIVANTA oversight export event types. */
+export const operationalOutboxEventTypeValidator = v.union(
+  v.literal('apiHub.systemHealthReported'),
+  v.literal('apiHub.dependencyHealthReported'),
+  v.literal('apiHub.operationalIncidentReported'),
+  v.literal('apiHub.serviceAvailabilityReported'),
+  v.literal('apiHub.operationalAlertRaised'),
+  v.literal('apiHub.costAttributionProvided'),
+);
+
+/** Input for enqueueing one durable operational export. */
+export const operationalOutboxEnqueueInputValidator = v.object({
+  outboxId: v.string(),
+  exportId: v.string(),
+  eventType: operationalOutboxEventTypeValidator,
+  schemaVersion: v.string(),
+  environment: environmentValidator,
+  serviceId: v.string(),
+  tenantId: v.optional(v.string()),
+  correlationId: v.string(),
+  causationId: v.optional(v.string()),
+  idempotencyKey: v.string(),
+  payloadJson: v.string(),
+  payloadDigest: v.string(),
+  maxAttempts: v.optional(v.number()),
+  expiresAt: v.optional(v.number()),
+});
+
+/** Input for recording one delivery attempt against a leased outbox entry. */
+export const deliveryAttemptInputValidator = v.object({
+  attemptId: v.string(),
+  outboxId: v.string(),
+  attemptNumber: v.number(),
+  outcome: deliveryAttemptOutcomeValidator,
+  errorCode: v.optional(v.string()),
+  leaseOwner: v.string(),
+  startedAt: v.number(),
+  finishedAt: v.number(),
+});
+
+/** Input for acknowledging one operational export. */
+export const operationalExportAckInputValidator = v.object({
+  ackId: v.string(),
+  exportId: v.string(),
+  idempotencyKey: v.string(),
+  acknowledgedBy: v.string(),
+  ackReference: v.string(),
+  acknowledgedAt: v.number(),
+  environment: environmentValidator,
+  correlationId: v.string(),
+  replayDigest: v.string(),
+});

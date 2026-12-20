@@ -1,11 +1,19 @@
 // ARMA API Hub — operational API helpers (Phase 9, Chat 3).
 //
-// A bounded, in-process operational event buffer and an explicit operator-token
-// authorization check for the operational HTTP surface. These routes are
-// AUTHENTICATED: an unset operator token fails closed (the route is not open),
-// and a missing or mismatched token is rejected. The buffer is bounded so an
-// operational endpoint can never grow without limit or be used as a telemetry
-// sink. It holds operational signals only — never request bodies or secrets.
+// A bounded, in-process operational event READ MODEL and an explicit
+// operator-token authorization check for the operational HTTP surface. These
+// routes are AUTHENTICATED: an unset operator token fails closed (the route is
+// not open), and a missing or mismatched token is rejected. The buffer is
+// bounded so an operational endpoint can never grow without limit or be used as
+// a telemetry sink. It holds operational signals only — never request bodies or
+// secrets.
+//
+// DURABILITY: the buffer is NOT an authoritative record. Authoritative
+// operational events live in the Convex `operationalEvents` table and durable
+// outbound delivery in `operationalOutbox`. Every response from this surface
+// carries an explicit `durability` label; without a durable sink the buffer is
+// labelled `IN_PROCESS_NON_AUTHORITATIVE` and incident / reconciliation /
+// spending-limit kinds are refused (503 DURABLE_STORE_REQUIRED).
 
 import { timingSafeEqual } from 'node:crypto';
 import {
@@ -106,3 +114,60 @@ export function operatorTokenMatches(
   if (a.length !== b.length) return 'DENIED';
   return timingSafeEqual(a, b) ? 'OK' : 'DENIED';
 }
+
+// ============================================================================
+// Durability boundary (Phase 9, Chat 3).
+//
+// An in-process buffer is a bounded READ MODEL. It is not a durable record and
+// must never serve as an authoritative incident or financial record. The
+// authoritative store is the Convex `operationalEvents` table (and, for
+// outbound delivery, the `operationalOutbox` table).
+//
+// The HTTP surface therefore labels every response with its durability. When
+// no durable sink is wired, the route still accepts non-authoritative
+// operational signals for local development but returns 202 with
+// `authoritative: false`. Incident, reconciliation and spending-limit signals
+// are durable-authority records: without a durable sink they are REFUSED
+// (503 DURABLE_STORE_REQUIRED) rather than buffered in memory.
+// ============================================================================
+
+/** Durability of the store that served an operations response. */
+export type OperationsDurability = 'DURABLE' | 'IN_PROCESS_NON_AUTHORITATIVE';
+
+/**
+ * Event kinds that are authoritative incident or financial records. These may
+ * never be held only in an in-process buffer.
+ */
+export const DURABLE_AUTHORITY_EVENT_KINDS: readonly OperationalEventKind[] = [
+  'INCIDENT_OPENED',
+  'INCIDENT_RESOLVED',
+  'RECONCILIATION_REQUIRED',
+  'RECONCILIATION_RESOLVED',
+  'SPENDING_LIMIT_WARNING',
+  'SPENDING_LIMIT_THROTTLED',
+  'SPENDING_LIMIT_BLOCKED',
+] as const;
+
+/** True when the event kind requires a durable store to be accepted. */
+export function requiresDurableStore(kind: OperationalEventKind): boolean {
+  return DURABLE_AUTHORITY_EVENT_KINDS.includes(kind);
+}
+
+/**
+ * A durable operational event sink. In production this is backed by the Convex
+ * `operationalEvents` table; tests inject an in-memory implementation to prove
+ * the durable path is used and labelled correctly. `record` must be idempotent
+ * on `eventId`.
+ */
+export interface DurableOperationsSink {
+  record(input: OperationalEventInput): Promise<void>;
+  list(filter?: {
+    readonly eventKind?: string | undefined;
+    readonly incidentRef?: string | undefined;
+    readonly tenantId?: string | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<OperationalEventRecord[]>;
+}
+
+/** Fixed warning attached to every non-authoritative response. */
+export const NON_AUTHORITATIVE_WARNING = 'IN_PROCESS_BUFFER_IS_NOT_A_DURABLE_RECORD' as const;

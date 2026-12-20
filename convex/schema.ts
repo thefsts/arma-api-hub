@@ -48,6 +48,9 @@ import {
   operationalEventCategoryValidator,
   operationalEventSeverityValidator,
   componentKindValidator,
+  deliveryAttemptOutcomeValidator,
+  operationalOutboxEventTypeValidator,
+  operationalOutboxStatusValidator,
   optimizationKindValidator,
   outcomeValidator,
   ownershipValidator,
@@ -1018,4 +1021,98 @@ export default defineSchema({
     .index('by_windowId', ['windowId'])
     .index('by_windowStart', ['windowStart'])
     .index('by_environment_windowStart', ['environment', 'windowStart']),
+
+  // ==========================================================================
+  // Durable operational delivery / outbox (Phase 9, Chat 3).
+  //
+  // An operational export is durable only when it is ENQUEUED here, claimed
+  // under a lease, attempted a bounded number of times, and ACKNOWLEDGED by
+  // the receiving system. The payload is canonical redacted JSON with a
+  // SHA-256 digest; no secret, credential, request body or tenant payload is
+  // ever stored. An in-process buffer is NOT authoritative.
+  //
+  // The outbox is API Hub-owned transport state. It is NOT an enterprise
+  // incident record (REGIVANTA owns incident lifecycle) and NOT a financial
+  // record (REGIVANTA owns allocation and margin; apiCostEvents stays the
+  // canonical cost authority).
+  // ==========================================================================
+  operationalOutbox: defineTable({
+    outboxId: v.string(),
+    exportId: v.string(),
+    eventType: operationalOutboxEventTypeValidator,
+    schemaVersion: v.string(),
+    environment: environmentValidator,
+    serviceId: v.string(),
+    tenantId: v.optional(v.string()),
+    correlationId: v.string(),
+    causationId: v.optional(v.string()),
+    idempotencyKey: v.string(),
+    payloadJson: v.string(),
+    payloadDigest: v.string(),
+    status: operationalOutboxStatusValidator,
+    attempts: v.number(),
+    maxAttempts: v.number(),
+    nextAttemptAt: v.optional(v.number()),
+    lastAttemptAt: v.optional(v.number()),
+    lastErrorCode: v.optional(v.string()),
+    leaseOwner: v.optional(v.string()),
+    leaseExpiresAt: v.optional(v.number()),
+    ackReference: v.optional(v.string()),
+    acknowledgedBy: v.optional(v.string()),
+    acknowledgedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    expiresAt: v.optional(v.number()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  })
+    .index('by_outboxId', ['outboxId'])
+    .index('by_exportId', ['exportId'])
+    .index('by_idempotencyKey', ['idempotencyKey'])
+    .index('by_status_nextAttemptAt', ['status', 'nextAttemptAt'])
+    .index('by_environment_status', ['environment', 'status'])
+    .index('by_environment_createdAt', ['environment', 'createdAt'])
+    .index('by_eventType_createdAt', ['eventType', 'createdAt'])
+    .index('by_correlationId', ['correlationId'])
+    .index('by_expiresAt', ['expiresAt']),
+
+  // Bounded delivery-attempt log. One row per attempt; never rewritten.
+  operationalOutboxAttempts: defineTable({
+    attemptId: v.string(),
+    outboxId: v.string(),
+    exportId: v.string(),
+    attemptNumber: v.number(),
+    outcome: deliveryAttemptOutcomeValidator,
+    errorCode: v.optional(v.string()),
+    leaseOwner: v.optional(v.string()),
+    startedAt: v.number(),
+    finishedAt: v.number(),
+    environment: environmentValidator,
+  })
+    .index('by_attemptId', ['attemptId'])
+    .index('by_outboxId_attemptNumber', ['outboxId', 'attemptNumber'])
+    .index('by_outboxId_startedAt', ['outboxId', 'startedAt'])
+    .index('by_environment_finishedAt', ['environment', 'finishedAt']),
+
+  // Acknowledgements. One per exportId; a replay with the same idempotencyKey
+  // and ackReference is idempotent, a differing replay is a conflict.
+  operationalExportAcks: defineTable({
+    ackId: v.string(),
+    exportId: v.string(),
+    outboxId: v.string(),
+    idempotencyKey: v.string(),
+    acknowledgedBy: v.string(),
+    ackReference: v.string(),
+    acknowledgedAt: v.number(),
+    environment: environmentValidator,
+    correlationId: v.string(),
+    replayDigest: v.string(),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  })
+    .index('by_ackId', ['ackId'])
+    .index('by_exportId', ['exportId'])
+    .index('by_outboxId', ['outboxId'])
+    .index('by_idempotencyKey', ['idempotencyKey'])
+    .index('by_environment_acknowledgedAt', ['environment', 'acknowledgedAt']),
 });

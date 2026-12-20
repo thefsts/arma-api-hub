@@ -41,7 +41,14 @@ import {
   renderMetrics,
   type EmitInput,
 } from './telemetry.js';
-import { OperationalEventBuffer, operatorTokenMatches } from './operations.js';
+import {
+  NON_AUTHORITATIVE_WARNING,
+  OperationalEventBuffer,
+  operatorTokenMatches,
+  requiresDurableStore,
+  type DurableOperationsSink,
+  type OperationsDurability,
+} from './operations.js';
 
 /** A dependency probe used to derive operational state. */
 export interface DependencyProbe {
@@ -75,6 +82,12 @@ export interface BuildAppOptions {
    * surface fails closed (503) — it is never open by default.
    */
   readonly operatorToken?: string;
+  /**
+   * Durable operational event sink (Convex `operationalEvents` in production).
+   * When absent the operations surface is explicitly NON-AUTHORITATIVE and
+   * refuses incident / reconciliation / spending-limit records.
+   */
+  readonly durableOperations?: DurableOperationsSink;
 }
 
 const DEFAULT_FRESHNESS_WINDOW_MS = 60_000;
@@ -122,6 +135,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     options.telemetry?.hubRoutingIdentity ?? `hub:${options.config.API_HUB_ENV}`;
   const freshnessWindowMs = options.telemetry?.freshnessWindowMs ?? DEFAULT_FRESHNESS_WINDOW_MS;
   const operatorToken = options.operatorToken ?? process.env['ARMA_OPERATOR_TOKEN'];
+  const durableOperations = options.durableOperations;
+  const durability: OperationsDurability =
+    durableOperations === undefined ? 'IN_PROCESS_NON_AUTHORITATIVE' : 'DURABLE';
+  const authoritative = durableOperations !== undefined;
 
   // Bounded in-process operational state for the authenticated operations
   // surface. The event buffer is a fixed-size ring; latency samples are capped.
@@ -445,10 +462,38 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         certificationClaim: 'NONE',
       });
     }
+    // Durable path: the authoritative store is the source of truth.
+    if (durableOperations !== undefined) {
+      await durableOperations.record({ ...input, environment });
+      return reply.status(201).send({
+        eventId: input.eventId,
+        durability,
+        authoritative,
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
+    // Fail closed: an authoritative incident or financial record may never be
+    // held only in an in-process buffer.
+    if (requiresDurableStore(input.eventKind)) {
+      log.warn('operations.durable_store_required', { eventKind: input.eventKind });
+      return reply.status(503).send({
+        schemaVersion: '1.0.0',
+        error: 'DURABLE_STORE_REQUIRED',
+        eventKind: input.eventKind,
+        durability,
+        authoritative,
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
     const recorded = operationalEvents.record({ ...input, environment });
-    return reply.status(201).send({
+    return reply.status(202).send({
       recorded,
       bufferSize: operationalEvents.size(),
+      durability,
+      authoritative,
+      warning: NON_AUTHORITATIVE_WARNING,
       complianceClaim: 'NONE',
       certificationClaim: 'NONE',
     });
@@ -472,16 +517,31 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         certificationClaim: 'NONE',
       });
     }
-    const events = operationalEvents.list({
+    const filter = {
       eventKind: query.eventKind,
       incidentRef: query.incidentRef,
       tenantId: query.tenantId,
       limit: rawLimit,
-    });
+    };
+    if (durableOperations !== undefined) {
+      const events = await durableOperations.list(filter);
+      return reply.status(200).send({
+        events,
+        count: events.length,
+        durability,
+        authoritative,
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
+    const events = operationalEvents.list(filter);
     return reply.status(200).send({
       events,
       count: events.length,
       bufferSize: operationalEvents.size(),
+      durability,
+      authoritative,
+      warning: NON_AUTHORITATIVE_WARNING,
       complianceClaim: 'NONE',
       certificationClaim: 'NONE',
     });

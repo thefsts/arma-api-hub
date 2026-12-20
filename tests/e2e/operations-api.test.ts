@@ -14,8 +14,15 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildApp, type DependencyProbe } from '@arma/api';
+import {
+  buildApp,
+  type DependencyProbe,
+  type DurableOperationsSink,
+  type OperationalEventInput,
+  type OperationalEventRecord,
+} from '@arma/api';
 import { loadConfig } from '@arma/config';
+import { operationalEventCategory, operationalEventSeverity } from '@arma/observability';
 
 const NOW = 1_700_000_000_000;
 // Built at runtime so no literal token-like assignment appears in source.
@@ -24,11 +31,13 @@ const OPERATOR_TOKEN = ['test', 'operator', 'token', 'value'].join('-');
 function build(options: {
   probes?: readonly DependencyProbe[];
   operatorToken?: string;
+  durableOperations?: DurableOperationsSink;
 }): FastifyInstance {
   const config = loadConfig({ API_HUB_ENV: 'development' });
   return buildApp({
     config,
     operatorToken: options.operatorToken,
+    durableOperations: options.durableOperations,
     telemetry: {
       productId: 'arma-sentinel',
       hubRoutingIdentity: 'hub:dev',
@@ -36,6 +45,28 @@ function build(options: {
       now: () => NOW,
     },
   });
+}
+
+function durableSink(): DurableOperationsSink & { records: OperationalEventRecord[] } {
+  const records: OperationalEventRecord[] = [];
+  return {
+    records,
+    async record(input: OperationalEventInput) {
+      records.push({
+        ...input,
+        category: operationalEventCategory(input.eventKind),
+        severity: operationalEventSeverity(input.eventKind),
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    },
+    async list(filter) {
+      const limit = filter?.limit ?? 100;
+      return records
+        .filter((r) => (filter?.eventKind ? r.eventKind === filter.eventKind : true))
+        .slice(0, limit);
+    },
+  };
 }
 
 function eventBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -124,20 +155,45 @@ describe('operations surface — authenticated behaviour', () => {
 
   const auth = { 'x-operator-token': OPERATOR_TOKEN };
 
-  it('records an operational event with server-derived category and severity', async () => {
+  it('records a non-authoritative signal with server-derived category and severity', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/v1/operations/events',
       headers: auth,
       payload: eventBody(),
     });
-    expect(res.statusCode).toBe(201);
+    expect(res.statusCode).toBe(202);
     const body = res.json();
     expect(body.recorded.eventId).toBe('evt_0001');
     expect(body.recorded.category).toBe('KILL_SWITCH');
     expect(body.recorded.severity).toBe('CRITICAL');
     expect(body.recorded.complianceClaim).toBe('NONE');
     expect(body.recorded.certificationClaim).toBe('NONE');
+    // The in-process buffer is never presented as a durable record.
+    expect(body.durability).toBe('IN_PROCESS_NON_AUTHORITATIVE');
+    expect(body.authoritative).toBe(false);
+    expect(body.warning).toBe('IN_PROCESS_BUFFER_IS_NOT_A_DURABLE_RECORD');
+  });
+
+  it('refuses an incident or spending-limit event without a durable store (503)', async () => {
+    for (const eventKind of [
+      'INCIDENT_OPENED',
+      'SPENDING_LIMIT_BLOCKED',
+      'RECONCILIATION_REQUIRED',
+    ]) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/operations/events',
+        headers: auth,
+        payload: eventBody({ eventId: `evt_durable_${eventKind}`, eventKind }),
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error).toBe('DURABLE_STORE_REQUIRED');
+      expect(res.json().eventKind).toBe(eventKind);
+      expect(res.json().durability).toBe('IN_PROCESS_NON_AUTHORITATIVE');
+      expect(res.json().authoritative).toBe(false);
+      expect(res.json().complianceClaim).toBe('NONE');
+    }
   });
 
   it('rejects a caller-asserted category or severity (strict contract)', async () => {
@@ -167,7 +223,7 @@ describe('operations surface — authenticated behaviour', () => {
       method: 'POST',
       url: '/v1/operations/events',
       headers: auth,
-      payload: eventBody({ eventId: 'evt_0002', eventKind: 'SPENDING_LIMIT_BLOCKED' }),
+      payload: eventBody({ eventId: 'evt_0002', eventKind: 'VENDOR_SHUTDOWN_ACTIVATED' }),
     });
     const all = await app.inject({
       method: 'GET',
@@ -176,17 +232,20 @@ describe('operations surface — authenticated behaviour', () => {
     });
     expect(all.statusCode).toBe(200);
     expect(all.json().events[0].eventId).toBe('evt_0002');
+    expect(all.json().durability).toBe('IN_PROCESS_NON_AUTHORITATIVE');
+    expect(all.json().authoritative).toBe(false);
+    expect(all.json().warning).toBe('IN_PROCESS_BUFFER_IS_NOT_A_DURABLE_RECORD');
 
     const filtered = await app.inject({
       method: 'GET',
-      url: '/v1/operations/events?eventKind=SPENDING_LIMIT_BLOCKED',
+      url: '/v1/operations/events?eventKind=VENDOR_SHUTDOWN_ACTIVATED',
       headers: auth,
     });
     expect(filtered.statusCode).toBe(200);
     expect(
       filtered
         .json()
-        .events.every((e: { eventKind: string }) => e.eventKind === 'SPENDING_LIMIT_BLOCKED'),
+        .events.every((e: { eventKind: string }) => e.eventKind === 'VENDOR_SHUTDOWN_ACTIVATED'),
     ).toBe(true);
   });
 
@@ -206,7 +265,7 @@ describe('operations surface — authenticated behaviour', () => {
         method: 'POST',
         url: '/v1/operations/events',
         headers: auth,
-        payload: eventBody({ eventId: `evt_bulk_${i}`, eventKind: 'INCIDENT_OPENED' }),
+        payload: eventBody({ eventId: `evt_bulk_${i}`, eventKind: 'VENDOR_SHUTDOWN_RELEASED' }),
       });
     }
     const res = await app.inject({
@@ -287,5 +346,74 @@ describe('operations surface — readiness fails closed on UNKNOWN', () => {
     expect(body.readiness).toBe('NOT_READY');
     expect(body.blockingComponents).toContain('core');
     expect(body.complianceClaim).toBe('NONE');
+  });
+});
+
+describe('operations surface \u2014 durable path', () => {
+  let app: FastifyInstance;
+  let sink: ReturnType<typeof durableSink>;
+
+  beforeAll(async () => {
+    sink = durableSink();
+    app = build({ operatorToken: OPERATOR_TOKEN, durableOperations: sink });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  const auth = { 'x-operator-token': OPERATOR_TOKEN };
+
+  it('accepts an authoritative incident event with 201 and labels it DURABLE', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/operations/events',
+      headers: auth,
+      payload: eventBody({ eventId: 'evt_durable_incident', eventKind: 'INCIDENT_OPENED' }),
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.eventId).toBe('evt_durable_incident');
+    expect(body.durability).toBe('DURABLE');
+    expect(body.authoritative).toBe(true);
+    expect(body.warning).toBeUndefined();
+    expect(body.complianceClaim).toBe('NONE');
+    expect(body.certificationClaim).toBe('NONE');
+    expect(sink.records.map((r) => r.eventId)).toContain('evt_durable_incident');
+  });
+
+  it('reads events from the durable store, not the in-process buffer', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/v1/operations/events',
+      headers: auth,
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.durability).toBe('DURABLE');
+    expect(body.authoritative).toBe(true);
+    expect(body.warning).toBeUndefined();
+    expect(body.events.map((e: { eventId: string }) => e.eventId)).toContain(
+      'evt_durable_incident',
+    );
+    expect(body.count).toBe(body.events.length);
+  });
+
+  it('still rejects a forged category or environment on the durable path', async () => {
+    const forged = await app.inject({
+      method: 'POST',
+      url: '/v1/operations/events',
+      headers: auth,
+      payload: eventBody({ eventId: 'evt_durable_forged', severity: 'INFO' }),
+    });
+    expect(forged.statusCode).toBe(400);
+    const env = await app.inject({
+      method: 'POST',
+      url: '/v1/operations/events',
+      headers: auth,
+      payload: eventBody({ eventId: 'evt_durable_env', environment: 'PRODUCTION' }),
+    });
+    expect(env.statusCode).toBe(403);
   });
 });
