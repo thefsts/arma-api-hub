@@ -12,13 +12,14 @@
 
 ## 2. PR #8 head SHA
 
-`297cf36` (this lane's latest commit; see the PR for the exact current head).
+`2342e25` (this lane's latest commit; see the PR for the exact current head).
 
 Commits added by this lane on PR #8:
 
 - `759d412` — preserve PR #7 design documentation within PR #8
 - `47cb114` — add compatible Core service-function transport adapter
 - `297cf36` — add fail-closed HTTP Hub transport adapter
+- `2342e25` — integration deliverables (ecosystem matrix, reuse inventory, worker boundary contract, sandbox report, delivery report)
 
 ## 3. Actual Compliance Core interface
 
@@ -123,7 +124,6 @@ recording the design→implementation mapping and two deliberate divergences
 ## 13. Remaining blockers
 
 - Compliance Core endpoint contract confirmation (Core-side, §5).
-- Exact-head CI verification on `297cf36`.
 - Other FSTS repositories inaccessible from this lane (out of scope).
 
 ## 14. Merge readiness
