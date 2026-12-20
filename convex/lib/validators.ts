@@ -203,6 +203,16 @@ export const optimizationKindValidator = v.union(
 /** Cost export target. */
 export const costExportTargetValidator = v.union(v.literal('REGIVANTA'), v.literal('AI_HUB'));
 
+/** Ambiguous-delivery reconciliation status. */
+export const costReconciliationStatusValidator = v.union(v.literal('OPEN'), v.literal('RESOLVED'));
+
+/** How an ambiguous vendor delivery was resolved. */
+export const costReconciliationResolutionValidator = v.union(
+  v.literal('CONFIRMED_CHARGED'),
+  v.literal('CONFIRMED_NOT_CHARGED'),
+  v.literal('DUPLICATE_SUPPRESSED'),
+);
+
 // --- Authorization ---
 
 /**
@@ -405,6 +415,115 @@ export const sloWindowInputValidator = v.object({
   retryRate: v.number(),
   rateLimitEventRate: v.number(),
   deadLetterRate: v.number(),
+  targetClass: v.literal('INTERNAL_OPERATIONAL_TARGET'),
+  complianceClaim: v.literal('NONE'),
+  breaches: v.array(v.string()),
+});
+
+// --- Operational events / component health / metrics (Phase 9, Chat 3) -----
+
+/** Closed operational event kind set. Mirrors `@arma/observability`. */
+export const operationalEventKindValidator = v.union(
+  v.literal('CREDENTIAL_EXPIRING'),
+  v.literal('CREDENTIAL_REVOKED'),
+  v.literal('KILL_SWITCH_ENGAGED'),
+  v.literal('KILL_SWITCH_RELEASED'),
+  v.literal('VENDOR_SHUTDOWN_ACTIVATED'),
+  v.literal('VENDOR_SHUTDOWN_RELEASED'),
+  v.literal('SPENDING_LIMIT_WARNING'),
+  v.literal('SPENDING_LIMIT_THROTTLED'),
+  v.literal('SPENDING_LIMIT_BLOCKED'),
+  v.literal('INCIDENT_OPENED'),
+  v.literal('INCIDENT_RESOLVED'),
+  v.literal('RECONCILIATION_REQUIRED'),
+  v.literal('RECONCILIATION_RESOLVED'),
+);
+
+export const operationalEventCategoryValidator = v.union(
+  v.literal('CREDENTIAL'),
+  v.literal('KILL_SWITCH'),
+  v.literal('VENDOR'),
+  v.literal('SPENDING'),
+  v.literal('INCIDENT'),
+  v.literal('RECONCILIATION'),
+);
+
+export const operationalEventSeverityValidator = v.union(
+  v.literal('INFO'),
+  v.literal('WARNING'),
+  v.literal('CRITICAL'),
+);
+
+/**
+ * Operational event input. Category and severity are NOT caller-supplied: the
+ * mutation derives them from `eventKind` so a caller cannot inflate or deflate
+ * severity. There is no free-text payload field.
+ */
+export const operationalEventInputValidator = v.object({
+  eventId: v.string(),
+  eventKind: operationalEventKindValidator,
+  environment: environmentValidator,
+  observedAt: v.number(),
+  serviceId: v.optional(v.string()),
+  tenantId: v.optional(v.string()),
+  productId: v.optional(v.string()),
+  connectorId: v.optional(v.string()),
+  vendorId: v.optional(v.string()),
+  credentialId: v.optional(v.string()),
+  incidentRef: v.optional(v.string()),
+  subjectRef: v.optional(v.string()),
+  reason: v.optional(v.string()),
+  complianceClaim: v.literal('NONE'),
+  certificationClaim: v.literal('NONE'),
+});
+
+export const componentKindValidator = v.union(
+  v.literal('CONNECTOR'),
+  v.literal('VENDOR'),
+  v.literal('WORKER'),
+  v.literal('QUEUE'),
+  v.literal('ROUTING_GATE'),
+  v.literal('DEPENDENCY'),
+  v.literal('SERVICE'),
+);
+
+/** Component health snapshot input. */
+export const componentHealthInputValidator = v.object({
+  snapshotId: v.string(),
+  componentId: v.string(),
+  componentKind: componentKindValidator,
+  environment: environmentValidator,
+  mandatory: v.boolean(),
+  state: operationalStateValidator,
+  observedAt: v.number(),
+  reason: v.optional(v.string()),
+  complianceClaim: v.literal('NONE'),
+  certificationClaim: v.literal('NONE'),
+});
+
+/** Operational metrics window input. */
+export const operationalMetricsInputValidator = v.object({
+  windowId: v.string(),
+  windowStart: v.number(),
+  windowEnd: v.number(),
+  environment: environmentValidator,
+  throughputRequests: v.number(),
+  throughputSuccesses: v.number(),
+  throughputFailures: v.number(),
+  throughputPerSecond: v.number(),
+  retries: v.number(),
+  retryRate: v.number(),
+  heldJobs: v.number(),
+  heldJobRate: v.number(),
+  deadLettered: v.number(),
+  deadLetterRate: v.number(),
+  reconciliationRequired: v.number(),
+  reconciliationResolved: v.number(),
+  reconciliationOpen: v.number(),
+  reconciliationResolutionRatio: v.number(),
+  latencyP50Ms: v.number(),
+  latencyP95Ms: v.number(),
+  latencyP99Ms: v.number(),
   targetClass: v.literal('INTERNAL_OPERATIONAL_TARGET'),
   complianceClaim: v.literal('NONE'),
   breaches: v.array(v.string()),

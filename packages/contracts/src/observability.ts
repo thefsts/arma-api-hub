@@ -177,6 +177,161 @@ export const transportCostRecordSchema = z
   })
   .strict();
 
+// --- Operational events (Phase 9, Chat 3) ----------------------------------
+
+/** Closed operational event set. A caller cannot invent a kind. */
+export const operationalEventKindSchema = z.enum([
+  'CREDENTIAL_EXPIRING',
+  'CREDENTIAL_REVOKED',
+  'KILL_SWITCH_ENGAGED',
+  'KILL_SWITCH_RELEASED',
+  'VENDOR_SHUTDOWN_ACTIVATED',
+  'VENDOR_SHUTDOWN_RELEASED',
+  'SPENDING_LIMIT_WARNING',
+  'SPENDING_LIMIT_THROTTLED',
+  'SPENDING_LIMIT_BLOCKED',
+  'INCIDENT_OPENED',
+  'INCIDENT_RESOLVED',
+  'RECONCILIATION_REQUIRED',
+  'RECONCILIATION_RESOLVED',
+]);
+
+export const operationalEventCategorySchema = z.enum([
+  'CREDENTIAL',
+  'KILL_SWITCH',
+  'VENDOR',
+  'SPENDING',
+  'INCIDENT',
+  'RECONCILIATION',
+]);
+
+export const operationalEventSeveritySchema = z.enum(['INFO', 'WARNING', 'CRITICAL']);
+
+/**
+ * A bounded operational event. Category and severity are derived server-side
+ * from the event kind; a caller cannot assert a different severity. There is no
+ * free-text payload field: an event can never carry a secret or credential.
+ */
+export const operationalEventSchema = z
+  .object({
+    eventId: z.string().min(1).max(128),
+    eventKind: operationalEventKindSchema,
+    category: operationalEventCategorySchema,
+    severity: operationalEventSeveritySchema,
+    environment: environmentSchema,
+    observedAt: z.number().int().positive(),
+    serviceId: opaqueIdSchema.optional(),
+    tenantId: opaqueIdSchema.optional(),
+    productId: opaqueIdSchema.optional(),
+    connectorId: opaqueIdSchema.optional(),
+    vendorId: opaqueIdSchema.optional(),
+    credentialId: opaqueIdSchema.optional(),
+    incidentRef: z.string().min(1).max(128).optional(),
+    subjectRef: z.string().min(1).max(128).optional(),
+    reason: z.string().min(1).max(200).optional(),
+    complianceClaim: z.literal('NONE'),
+    certificationClaim: z.literal('NONE'),
+  })
+  .strict();
+
+export type OperationalEventContract = z.infer<typeof operationalEventSchema>;
+
+// Caller-supplied operational event input. Category, severity, and the honesty
+// claims are server-derived and therefore NOT accepted from the caller.
+export const operationalEventInputSchema = z
+  .object({
+    eventId: z.string().min(1).max(128),
+    eventKind: operationalEventKindSchema,
+    environment: environmentSchema,
+    observedAt: z.number().int().positive(),
+    tenantId: opaqueIdSchema.optional(),
+    productId: opaqueIdSchema.optional(),
+    connectorId: opaqueIdSchema.optional(),
+    vendorId: opaqueIdSchema.optional(),
+    credentialId: opaqueIdSchema.optional(),
+    incidentRef: z.string().min(1).max(128).optional(),
+    subjectRef: z.string().min(1).max(128).optional(),
+    reason: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export type OperationalEventInputContract = z.infer<typeof operationalEventInputSchema>;
+
+// --- Component health / readiness (Phase 9, Chat 3) ------------------------
+
+export const componentKindSchema = z.enum([
+  'CONNECTOR',
+  'VENDOR',
+  'WORKER',
+  'QUEUE',
+  'ROUTING_GATE',
+  'DEPENDENCY',
+  'SERVICE',
+]);
+
+export const componentHealthSnapshotSchema = z
+  .object({
+    snapshotId: z.string().min(1).max(128),
+    componentId: z.string().min(1).max(128),
+    componentKind: componentKindSchema,
+    environment: environmentSchema,
+    mandatory: z.boolean(),
+    state: operationalStateSchema,
+    observedAt: z.number().int().positive(),
+    reason: z.string().min(1).max(200).optional(),
+    complianceClaim: z.literal('NONE'),
+    certificationClaim: z.literal('NONE'),
+  })
+  .strict();
+
+export type ComponentHealthSnapshotContract = z.infer<typeof componentHealthSnapshotSchema>;
+
+export const readinessStateSchema = z.enum(['READY', 'NOT_READY']);
+
+export const readinessEvaluationSchema = z
+  .object({
+    readiness: readinessStateSchema,
+    state: operationalStateSchema,
+    reasons: z.array(z.string().max(120)),
+    blockingComponents: z.array(z.string().max(128)),
+    complianceClaim: z.literal('NONE'),
+    certificationClaim: z.literal('NONE'),
+  })
+  .strict();
+
+// --- Operational metrics window (Phase 9, Chat 3) --------------------------
+
+export const operationalMetricsWindowSchema = z
+  .object({
+    windowId: z.string().min(1).max(128),
+    windowStart: z.number().int().nonnegative(),
+    windowEnd: z.number().int().nonnegative(),
+    environment: environmentSchema,
+    throughputRequests: z.number().int().nonnegative(),
+    throughputSuccesses: z.number().int().nonnegative(),
+    throughputFailures: z.number().int().nonnegative(),
+    throughputPerSecond: z.number().nonnegative(),
+    retries: z.number().int().nonnegative(),
+    retryRate: z.number().min(0).max(1),
+    heldJobs: z.number().int().nonnegative(),
+    heldJobRate: z.number().min(0).max(1),
+    deadLettered: z.number().int().nonnegative(),
+    deadLetterRate: z.number().min(0).max(1),
+    reconciliationRequired: z.number().int().nonnegative(),
+    reconciliationResolved: z.number().int().nonnegative(),
+    reconciliationOpen: z.number().int().nonnegative(),
+    reconciliationResolutionRatio: z.number().min(0).max(1),
+    latencyP50Ms: z.number().nonnegative(),
+    latencyP95Ms: z.number().nonnegative(),
+    latencyP99Ms: z.number().nonnegative(),
+    targetClass: z.literal('INTERNAL_OPERATIONAL_TARGET'),
+    complianceClaim: z.literal('NONE'),
+    breaches: z.array(z.string().max(120)),
+  })
+  .strict();
+
+export type OperationalMetricsWindowContract = z.infer<typeof operationalMetricsWindowSchema>;
+
 /** The honesty constants every observability contract must carry. */
 export const OBSERVABILITY_HONESTY = {
   complianceClaim: 'NONE',

@@ -17,6 +17,7 @@ export * from './slo.js';
 export * from './retention.js';
 export * from './cost.js';
 export * from './boundary.js';
+export * from './operations.js';
 
 /** Keys that may appear in structured log/telemetry metadata. */
 export const SAFE_METADATA_KEYS = new Set([

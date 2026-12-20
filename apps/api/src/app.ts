@@ -18,11 +18,18 @@
 //     or UNKNOWN. `UNKNOWN != HEALTHY`.
 
 import Fastify, { type FastifyInstance } from 'fastify';
-import { serviceRequestEnvelopeSchema, validate } from '@arma/contracts';
+import {
+  operationalEventInputSchema,
+  serviceRequestEnvelopeSchema,
+  validate,
+} from '@arma/contracts';
 import { verifyCanonicalRequestSignature } from '@arma/crypto';
 import {
   SafeLogger,
+  computeOperationalMetrics,
   deriveOperationalState,
+  deriveServiceReadiness,
+  type ComponentHealthCheck,
   type Environment,
   type FailureCode,
   type HealthCheck,
@@ -34,6 +41,7 @@ import {
   renderMetrics,
   type EmitInput,
 } from './telemetry.js';
+import { OperationalEventBuffer, operatorTokenMatches } from './operations.js';
 
 /** A dependency probe used to derive operational state. */
 export interface DependencyProbe {
@@ -62,6 +70,11 @@ export interface BuildAppOptions {
   readonly resolveSecret?: (keyId: string) => string | null;
   readonly logger?: SafeLogger;
   readonly telemetry?: TelemetryOptions;
+  /**
+   * Operator token authorizing the `/v1/operations/*` surface. When unset the
+   * surface fails closed (503) — it is never open by default.
+   */
+  readonly operatorToken?: string;
 }
 
 const DEFAULT_FRESHNESS_WINDOW_MS = 60_000;
@@ -108,6 +121,41 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const hubRoutingIdentity =
     options.telemetry?.hubRoutingIdentity ?? `hub:${options.config.API_HUB_ENV}`;
   const freshnessWindowMs = options.telemetry?.freshnessWindowMs ?? DEFAULT_FRESHNESS_WINDOW_MS;
+  const operatorToken = options.operatorToken ?? process.env['ARMA_OPERATOR_TOKEN'];
+
+  // Bounded in-process operational state for the authenticated operations
+  // surface. The event buffer is a fixed-size ring; latency samples are capped.
+  const operationalEvents = new OperationalEventBuffer();
+  const latencySamples: number[] = [];
+  const MAX_LATENCY_SAMPLES = 1000;
+
+  /**
+   * Explicit authorization for the `/v1/operations/*` surface. Fails closed:
+   * an unconfigured token returns 503 and a missing/mismatched token 401.
+   */
+  const authorizeOperator = (
+    provided: string | undefined,
+    reply: {
+      status: (code: number) => { send: (body: unknown) => unknown };
+    },
+  ): boolean => {
+    const result = operatorTokenMatches(provided, operatorToken);
+    if (result === 'OK') return true;
+    log.warn('operations.auth_rejected', { result });
+    reply.status(result === 'NOT_CONFIGURED' ? 503 : 401).send({
+      schemaVersion: '1.0.0',
+      error: result === 'NOT_CONFIGURED' ? 'OPERATOR_AUTH_NOT_CONFIGURED' : 'OPERATOR_AUTH_DENIED',
+      complianceClaim: 'NONE',
+      certificationClaim: 'NONE',
+    });
+    return false;
+  };
+
+  const operatorTokenFrom = (headers: Record<string, unknown>): string | undefined => {
+    const raw = headers['x-operator-token'];
+    if (Array.isArray(raw)) return typeof raw[0] === 'string' ? raw[0] : undefined;
+    return typeof raw === 'string' ? raw : undefined;
+  };
 
   // Bounded metric counters: closed-enum label triples only.
   const counters = new Map<string, number>();
@@ -140,6 +188,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       return;
     }
     bump(input.kind, input.outcome ?? 'UNKNOWN', input.errorCode);
+    if (typeof input.latencyMs === 'number' && Number.isFinite(input.latencyMs)) {
+      latencySamples.push(Math.max(0, input.latencyMs));
+      if (latencySamples.length > MAX_LATENCY_SAMPLES) {
+        latencySamples.splice(0, latencySamples.length - MAX_LATENCY_SAMPLES);
+      }
+    }
   };
 
   /** Derive the current operational state from probes + a self-check. */
@@ -331,6 +385,164 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       latencyMs: Math.max(0, now() - startedAt),
     });
     return reply.status(200).send({ accepted: true, requestId: envelope.requestId, traceId });
+  });
+
+  // --- Authenticated operations surface (Phase 9, Chat 3) -------------------
+  // Every route below requires an explicit operator token and fails closed.
+  // Nothing here is a compliance or certification claim.
+
+  const buildComponentChecks = (): ComponentHealthCheck[] => {
+    const checkedAt = now();
+    const checks: ComponentHealthCheck[] = [
+      {
+        componentId: 'hub.self',
+        componentKind: 'SERVICE',
+        mandatory: true,
+        state: 'AVAILABLE',
+        observedAt: checkedAt,
+      },
+    ];
+    for (const probe of options.telemetry?.probes ?? []) {
+      let observed: { ok: boolean; observedAt: number };
+      try {
+        observed = probe.probe();
+      } catch {
+        observed = { ok: false, observedAt: 0 };
+      }
+      const fresh = observed.observedAt > 0 && checkedAt - observed.observedAt <= freshnessWindowMs;
+      const state = !observed.ok ? 'UNAVAILABLE' : fresh ? 'AVAILABLE' : 'UNKNOWN';
+      checks.push({
+        componentId: probe.name,
+        componentKind: 'DEPENDENCY',
+        mandatory: probe.mandatory,
+        state,
+        observedAt: observed.observedAt,
+      });
+    }
+    return checks;
+  };
+
+  // Record a bounded operational event. Category and severity are server-derived.
+  app.post('/v1/operations/events', async (request, reply) => {
+    if (!authorizeOperator(operatorTokenFrom(request.headers), reply)) return reply;
+    const parsed = validate(operationalEventInputSchema, request.body);
+    if (!parsed.ok) {
+      return reply.status(400).send({
+        schemaVersion: '1.0.0',
+        error: 'OPERATIONAL_EVENT_INVALID',
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
+    const input = parsed.value;
+    // Environment isolation: an event may not claim a different environment
+    // than the one this process is running in.
+    if (input.environment !== environment) {
+      return reply.status(403).send({
+        schemaVersion: '1.0.0',
+        error: 'ENVIRONMENT_MISMATCH',
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
+    const recorded = operationalEvents.record({ ...input, environment });
+    return reply.status(201).send({
+      recorded,
+      bufferSize: operationalEvents.size(),
+      complianceClaim: 'NONE',
+      certificationClaim: 'NONE',
+    });
+  });
+
+  // List bounded operational events (newest first) with optional filters.
+  app.get('/v1/operations/events', async (request, reply) => {
+    if (!authorizeOperator(operatorTokenFrom(request.headers), reply)) return reply;
+    const query = request.query as {
+      eventKind?: string;
+      incidentRef?: string;
+      tenantId?: string;
+      limit?: string;
+    };
+    const rawLimit = query.limit === undefined ? undefined : Number(query.limit);
+    if (rawLimit !== undefined && (!Number.isFinite(rawLimit) || rawLimit < 1)) {
+      return reply.status(400).send({
+        schemaVersion: '1.0.0',
+        error: 'INVALID_LIMIT',
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
+    const events = operationalEvents.list({
+      eventKind: query.eventKind,
+      incidentRef: query.incidentRef,
+      tenantId: query.tenantId,
+      limit: rawLimit,
+    });
+    return reply.status(200).send({
+      events,
+      count: events.length,
+      bufferSize: operationalEvents.size(),
+      complianceClaim: 'NONE',
+      certificationClaim: 'NONE',
+    });
+  });
+
+  // Service readiness derived from component health. UNKNOWN != READY.
+  app.get('/v1/operations/readiness', async (request, reply) => {
+    if (!authorizeOperator(operatorTokenFrom(request.headers), reply)) return reply;
+    const readiness = deriveServiceReadiness({
+      checks: buildComponentChecks(),
+      now: now(),
+      freshnessWindowMs,
+    });
+    return reply.status(200).send(readiness);
+  });
+
+  // Operational metrics window computed from observed in-process signals only.
+  app.get('/v1/operations/metrics', async (request, reply) => {
+    if (!authorizeOperator(operatorTokenFrom(request.headers), reply)) return reply;
+    const query = request.query as { windowStart?: string; windowEnd?: string };
+    const windowEnd = query.windowEnd === undefined ? now() : Number(query.windowEnd);
+    const windowStart =
+      query.windowStart === undefined ? windowEnd - 60_000 : Number(query.windowStart);
+    if (
+      !Number.isFinite(windowStart) ||
+      !Number.isFinite(windowEnd) ||
+      windowStart < 0 ||
+      windowEnd < windowStart
+    ) {
+      return reply.status(400).send({
+        schemaVersion: '1.0.0',
+        error: 'INVALID_WINDOW',
+        complianceClaim: 'NONE',
+        certificationClaim: 'NONE',
+      });
+    }
+    let requests = 0;
+    let successes = 0;
+    let failures = 0;
+    for (const [key, value] of counters) {
+      if (key.startsWith('kind="REQUEST"')) requests += value;
+      if (key.startsWith('kind="RESPONSE"') && key.includes('outcome="ALLOWED"'))
+        successes += value;
+      if (key.startsWith('kind="FAILURE"')) failures += value;
+    }
+    const window = computeOperationalMetrics({
+      windowId: `in-process:${windowStart}:${windowEnd}`,
+      windowStart,
+      windowEnd,
+      environment,
+      requests,
+      successes,
+      failures,
+      retries: 0,
+      heldJobs: 0,
+      deadLettered: 0,
+      reconciliationRequired: 0,
+      reconciliationResolved: 0,
+      latenciesMs: latencySamples,
+    });
+    return reply.status(200).send(window);
   });
 
   return app;

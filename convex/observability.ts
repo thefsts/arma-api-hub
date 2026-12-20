@@ -18,8 +18,11 @@
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import {
+  componentHealthInputValidator,
   dependencyHealthInputValidator,
   observationInputValidator,
+  operationalEventInputValidator,
+  operationalMetricsInputValidator,
   sloWindowInputValidator,
 } from './lib/validators';
 import {
@@ -30,7 +33,14 @@ import {
   requireTenantScope,
 } from './lib/authz';
 import { fail } from './lib/errors';
-import { dependencyHealthSnapshotDoc, sloWindowDoc, transportObservationDoc } from './lib/returns';
+import {
+  componentHealthSnapshotDoc,
+  dependencyHealthSnapshotDoc,
+  operationalEventDoc,
+  operationalMetricsWindowDoc,
+  sloWindowDoc,
+  transportObservationDoc,
+} from './lib/returns';
 
 const WRITER_ROLES = ['admin', 'operator', 'service'] as const;
 const READER_ROLES = ['admin', 'operator', 'service', 'viewer'] as const;
@@ -417,6 +427,435 @@ export const purgeExpiredObservations = internalMutation({
     for (const row of expired) {
       // Fail-closed retention: a row whose retention policy could not be
       // resolved has no `expiresAt` and must never be treated as expired.
+      if (row.expiresAt === undefined) continue;
+      await ctx.db.delete(row._id);
+      purged += 1;
+    }
+    return purged;
+  },
+});
+
+// ============================================================================
+// Operational events, component health, readiness, and operational metrics
+// (Phase 9, Chat 3).
+//
+// These extend the transport observation stream with bounded operational
+// signals. Every row carries complianceClaim=NONE and certificationClaim=NONE.
+// Category and severity are derived server-side from the closed event kind; a
+// caller cannot assert them. No free-text payload field exists.
+// ============================================================================
+
+/** Fixed category per operational event kind. Mirrors @arma/observability. */
+const EVENT_CATEGORY_BY_KIND: Record<string, string> = {
+  CREDENTIAL_EXPIRING: 'CREDENTIAL',
+  CREDENTIAL_REVOKED: 'CREDENTIAL',
+  KILL_SWITCH_ENGAGED: 'KILL_SWITCH',
+  KILL_SWITCH_RELEASED: 'KILL_SWITCH',
+  VENDOR_SHUTDOWN_ACTIVATED: 'VENDOR',
+  VENDOR_SHUTDOWN_RELEASED: 'VENDOR',
+  SPENDING_LIMIT_WARNING: 'SPENDING',
+  SPENDING_LIMIT_THROTTLED: 'SPENDING',
+  SPENDING_LIMIT_BLOCKED: 'SPENDING',
+  INCIDENT_OPENED: 'INCIDENT',
+  INCIDENT_RESOLVED: 'INCIDENT',
+  RECONCILIATION_REQUIRED: 'RECONCILIATION',
+  RECONCILIATION_RESOLVED: 'RECONCILIATION',
+};
+
+/** Fixed severity per operational event kind. Mirrors @arma/observability. */
+const EVENT_SEVERITY_BY_KIND: Record<string, string> = {
+  CREDENTIAL_EXPIRING: 'WARNING',
+  CREDENTIAL_REVOKED: 'CRITICAL',
+  KILL_SWITCH_ENGAGED: 'CRITICAL',
+  KILL_SWITCH_RELEASED: 'WARNING',
+  VENDOR_SHUTDOWN_ACTIVATED: 'CRITICAL',
+  VENDOR_SHUTDOWN_RELEASED: 'WARNING',
+  SPENDING_LIMIT_WARNING: 'WARNING',
+  SPENDING_LIMIT_THROTTLED: 'WARNING',
+  SPENDING_LIMIT_BLOCKED: 'CRITICAL',
+  INCIDENT_OPENED: 'CRITICAL',
+  INCIDENT_RESOLVED: 'INFO',
+  RECONCILIATION_REQUIRED: 'WARNING',
+  RECONCILIATION_RESOLVED: 'INFO',
+};
+
+const DEFAULT_COMPONENT_FRESHNESS_MS = 60_000;
+
+/**
+ * Record one bounded operational event. Privileged internal mutation.
+ * Deduplicates on `eventId` so a replayed emission cannot create a second
+ * event. Category and severity are derived from the event kind, never trusted
+ * from the caller.
+ */
+export const recordOperationalEvent = internalMutation({
+  args: {
+    event: operationalEventInputValidator,
+    retentionPolicyRef: v.optional(v.string()),
+    expiresAt: v.optional(v.number()),
+  },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, WRITER_ROLES);
+    requireEnvironment(authz, args.event.environment);
+    const existing = await ctx.db
+      .query('operationalEvents')
+      .withIndex('by_eventId', (q) => q.eq('eventId', args.event.eventId))
+      .first();
+    if (existing) {
+      fail('CONFLICT', 'An operational event with this id already exists.', {
+        eventId: args.event.eventId,
+      });
+    }
+    const category = EVENT_CATEGORY_BY_KIND[args.event.eventKind];
+    const severity = EVENT_SEVERITY_BY_KIND[args.event.eventKind];
+    if (category === undefined || severity === undefined) {
+      fail('VALIDATION_FAILED', 'Unknown operational event kind.', {
+        eventKind: args.event.eventKind,
+      });
+    }
+    await ctx.db.insert('operationalEvents', {
+      ...args.event,
+      category: category as 'CREDENTIAL',
+      severity: severity as 'INFO',
+      ...(args.expiresAt !== undefined ? { expiresAt: args.expiresAt } : {}),
+    });
+    return args.event.eventId;
+  },
+});
+
+/**
+ * List bounded operational events for an environment within a time window.
+ * Optional filters narrow in memory over the bounded result set; no unbounded
+ * scan and no `.filter()` on the database query.
+ */
+export const listOperationalEvents = internalQuery({
+  args: {
+    serviceId: v.string(),
+    environment: v.string(),
+    from: v.number(),
+    to: v.number(),
+    eventKind: v.optional(v.string()),
+    incidentRef: v.optional(v.string()),
+    tenantId: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(operationalEventDoc),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, READER_ROLES);
+    requireServiceScope(authz, args.serviceId);
+    requireEnvironment(authz, args.environment);
+    if (args.tenantId !== undefined) requireTenantScope(authz, args.tenantId);
+    if (args.to < args.from) {
+      fail('VALIDATION_FAILED', 'Window end must not precede window start.');
+    }
+    const limit = boundedLimit(args.limit, 200, 1000);
+    const rows = await ctx.db
+      .query('operationalEvents')
+      .withIndex('by_environment_observedAt', (q) =>
+        q
+          .eq('environment', args.environment as 'DEVELOPMENT')
+          .gte('observedAt', args.from)
+          .lte('observedAt', args.to),
+      )
+      .order('desc')
+      .take(limit);
+    return rows.filter(
+      (row) =>
+        (args.eventKind === undefined || row.eventKind === args.eventKind) &&
+        (args.incidentRef === undefined || row.incidentRef === args.incidentRef) &&
+        (args.tenantId === undefined || row.tenantId === args.tenantId),
+    );
+  },
+});
+
+/** Record one component health snapshot. Privileged internal mutation. */
+export const recordComponentHealth = internalMutation({
+  args: { snapshot: componentHealthInputValidator },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, WRITER_ROLES);
+    requireEnvironment(authz, args.snapshot.environment);
+    const existing = await ctx.db
+      .query('componentHealthSnapshots')
+      .withIndex('by_snapshotId', (q) => q.eq('snapshotId', args.snapshot.snapshotId))
+      .first();
+    if (existing) {
+      fail('CONFLICT', 'A component health snapshot with this id already exists.', {
+        snapshotId: args.snapshot.snapshotId,
+      });
+    }
+    await ctx.db.insert('componentHealthSnapshots', { ...args.snapshot });
+    return args.snapshot.snapshotId;
+  },
+});
+
+/**
+ * Derive aggregate component health from the latest snapshot per component.
+ * Fail-closed ordering mirrors `deriveComponentHealth` in @arma/observability:
+ * a stale mandatory component or an unknown state can never yield AVAILABLE.
+ */
+function deriveComponentAggregate(
+  checks: Array<{
+    componentId: string;
+    componentKind: string;
+    mandatory: boolean;
+    state: string;
+    observedAt: number;
+  }>,
+  now: number,
+  freshnessWindowMs: number,
+): { state: 'AVAILABLE' | 'DEGRADED' | 'UNAVAILABLE' | 'UNKNOWN'; reasons: string[] } {
+  const stale = checks.filter((c) => now - c.observedAt > freshnessWindowMs);
+  if (checks.length === 0) return { state: 'UNKNOWN', reasons: ['NO_COMPONENT_OBSERVATIONS'] };
+  if (stale.some((c) => c.mandatory)) {
+    return { state: 'UNKNOWN', reasons: ['MANDATORY_COMPONENT_STALE'] };
+  }
+  if (stale.length === checks.length) {
+    return { state: 'UNKNOWN', reasons: ['ALL_COMPONENTS_STALE'] };
+  }
+  if (checks.some((c) => c.mandatory && c.state === 'UNAVAILABLE')) {
+    return { state: 'UNAVAILABLE', reasons: ['MANDATORY_COMPONENT_UNAVAILABLE'] };
+  }
+  if (checks.some((c) => c.mandatory && c.state === 'UNKNOWN')) {
+    return { state: 'UNKNOWN', reasons: ['MANDATORY_COMPONENT_UNKNOWN'] };
+  }
+  if (checks.some((c) => !c.mandatory && c.state === 'UNAVAILABLE')) {
+    return { state: 'DEGRADED', reasons: ['OPTIONAL_COMPONENT_UNAVAILABLE'] };
+  }
+  if (checks.some((c) => c.state === 'UNKNOWN')) {
+    return { state: 'UNKNOWN', reasons: ['COMPONENT_UNKNOWN'] };
+  }
+  if (checks.some((c) => c.state === 'DEGRADED')) {
+    return { state: 'DEGRADED', reasons: ['COMPONENT_DEGRADED'] };
+  }
+  return { state: 'AVAILABLE', reasons: ['ALL_COMPONENTS_AVAILABLE'] };
+}
+
+/**
+ * Return the latest component health per component for an environment and the
+ * derived aggregate state. Privileged internal query.
+ */
+export const getComponentHealth = internalQuery({
+  args: {
+    serviceId: v.string(),
+    environment: v.string(),
+    now: v.number(),
+    freshnessWindowMs: v.optional(v.number()),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    state: v.union(
+      v.literal('AVAILABLE'),
+      v.literal('DEGRADED'),
+      v.literal('UNAVAILABLE'),
+      v.literal('UNKNOWN'),
+    ),
+    reasons: v.array(v.string()),
+    components: v.array(componentHealthSnapshotDoc),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  }),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, READER_ROLES);
+    requireServiceScope(authz, args.serviceId);
+    requireEnvironment(authz, args.environment);
+    const limit = boundedLimit(args.limit, 200, 500);
+    const freshness = Math.min(
+      Math.max(args.freshnessWindowMs ?? DEFAULT_COMPONENT_FRESHNESS_MS, 1000),
+      3_600_000,
+    );
+    const rows = await ctx.db
+      .query('componentHealthSnapshots')
+      .withIndex('by_environment_observedAt', (q) =>
+        q.eq('environment', args.environment as 'DEVELOPMENT'),
+      )
+      .order('desc')
+      .take(limit);
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      if (!latest.has(row.componentId)) latest.set(row.componentId, row);
+    }
+    const components = [...latest.values()];
+    const aggregate = deriveComponentAggregate(
+      components.map((c) => ({
+        componentId: c.componentId,
+        componentKind: c.componentKind,
+        mandatory: c.mandatory,
+        state: c.state,
+        observedAt: c.observedAt,
+      })),
+      args.now,
+      freshness,
+    );
+    return {
+      state: aggregate.state,
+      reasons: aggregate.reasons,
+      components,
+      complianceClaim: 'NONE' as const,
+      certificationClaim: 'NONE' as const,
+    };
+  },
+});
+
+/**
+ * Derive service readiness from component health. READY requires AVAILABLE or
+ * DEGRADED; UNKNOWN and UNAVAILABLE are NOT_READY. READY != CERTIFIED.
+ */
+export const getServiceReadiness = internalQuery({
+  args: {
+    serviceId: v.string(),
+    environment: v.string(),
+    now: v.number(),
+    freshnessWindowMs: v.optional(v.number()),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    readiness: v.union(v.literal('READY'), v.literal('NOT_READY')),
+    state: v.union(
+      v.literal('AVAILABLE'),
+      v.literal('DEGRADED'),
+      v.literal('UNAVAILABLE'),
+      v.literal('UNKNOWN'),
+    ),
+    reasons: v.array(v.string()),
+    blockingComponents: v.array(v.string()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  }),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, READER_ROLES);
+    requireServiceScope(authz, args.serviceId);
+    requireEnvironment(authz, args.environment);
+    const limit = boundedLimit(args.limit, 200, 500);
+    const freshness = Math.min(
+      Math.max(args.freshnessWindowMs ?? DEFAULT_COMPONENT_FRESHNESS_MS, 1000),
+      3_600_000,
+    );
+    const rows = await ctx.db
+      .query('componentHealthSnapshots')
+      .withIndex('by_environment_observedAt', (q) =>
+        q.eq('environment', args.environment as 'DEVELOPMENT'),
+      )
+      .order('desc')
+      .take(limit);
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      if (!latest.has(row.componentId)) latest.set(row.componentId, row);
+    }
+    const components = [...latest.values()];
+    const aggregate = deriveComponentAggregate(
+      components.map((c) => ({
+        componentId: c.componentId,
+        componentKind: c.componentKind,
+        mandatory: c.mandatory,
+        state: c.state,
+        observedAt: c.observedAt,
+      })),
+      args.now,
+      freshness,
+    );
+    const ready = aggregate.state === 'AVAILABLE' || aggregate.state === 'DEGRADED';
+    const blocking = components
+      .filter(
+        (c) =>
+          c.mandatory &&
+          (c.state === 'UNAVAILABLE' ||
+            c.state === 'UNKNOWN' ||
+            args.now - c.observedAt > freshness),
+      )
+      .map((c) => c.componentId);
+    const reasons = [...aggregate.reasons];
+    if (!ready && blocking.length > 0) reasons.push('MANDATORY_COMPONENT_BLOCKING');
+    return {
+      readiness: ready ? ('READY' as const) : ('NOT_READY' as const),
+      state: aggregate.state,
+      reasons,
+      blockingComponents: blocking,
+      complianceClaim: 'NONE' as const,
+      certificationClaim: 'NONE' as const,
+    };
+  },
+});
+
+/** Persist a computed operational metrics window. Privileged internal mutation. */
+export const recordOperationalMetrics = internalMutation({
+  args: { window: operationalMetricsInputValidator },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, WRITER_ROLES);
+    requireEnvironment(authz, args.window.environment);
+    if (args.window.windowEnd < args.window.windowStart) {
+      fail('VALIDATION_FAILED', 'Operational metrics window end must not precede start.');
+    }
+    const existing = await ctx.db
+      .query('operationalMetricsWindows')
+      .withIndex('by_windowId', (q) => q.eq('windowId', args.window.windowId))
+      .first();
+    if (existing) {
+      fail('CONFLICT', 'An operational metrics window with this id already exists.', {
+        windowId: args.window.windowId,
+      });
+    }
+    await ctx.db.insert('operationalMetricsWindows', {
+      ...args.window,
+      createdAt: Date.now(),
+    });
+    return args.window.windowId;
+  },
+});
+
+/** List bounded operational metrics windows for an environment. */
+export const listOperationalMetrics = internalQuery({
+  args: {
+    serviceId: v.string(),
+    environment: v.string(),
+    from: v.number(),
+    to: v.number(),
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(operationalMetricsWindowDoc),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, READER_ROLES);
+    requireServiceScope(authz, args.serviceId);
+    requireEnvironment(authz, args.environment);
+    if (args.to < args.from) {
+      fail('VALIDATION_FAILED', 'Window end must not precede window start.');
+    }
+    const limit = boundedLimit(args.limit, 100, 500);
+    return await ctx.db
+      .query('operationalMetricsWindows')
+      .withIndex('by_environment_windowStart', (q) =>
+        q
+          .eq('environment', args.environment as 'DEVELOPMENT')
+          .gte('windowStart', args.from)
+          .lte('windowStart', args.to),
+      )
+      .order('desc')
+      .take(limit);
+  },
+});
+
+/** Purge operational events whose governed retention window has elapsed. */
+export const purgeExpiredOperationalEvents = internalMutation({
+  args: { now: v.number(), limit: v.optional(v.number()) },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, WRITER_ROLES);
+    const limit = boundedLimit(args.limit, 500, 2000);
+    const expired = await ctx.db
+      .query('operationalEvents')
+      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
+      .take(limit);
+    let purged = 0;
+    for (const row of expired) {
       if (row.expiresAt === undefined) continue;
       await ctx.db.delete(row._id);
       purged += 1;

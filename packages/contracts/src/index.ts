@@ -9,4 +9,5 @@ export * from './registry.js';
 export * from './catalog.js';
 export * from './cost.js';
 export * from './observability.js';
+export * from './regivanta.js';
 export * from './validate.js';
