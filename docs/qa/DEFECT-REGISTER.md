@@ -26,6 +26,7 @@ No release gate is marked PASS while an open defect touches that gate.
 | DQ-05 | **High** | `convex/jobQueue.ts` bounded retry budget | Chat 1 | **FIXED** (convergence candidate `ce8d787`) | `durable-queue-certification.test.ts` (normal passing `it`) |
 | SEC-01 | **High** | `convex/productOnboardings.ts` credential authority | Chat 1 | **FIXED** (convergence candidate `ce8d787`) | `security-certification.test.ts` (normal passing `it`) |
 | SEC-02 | Medium | `convex/http.ts` `/queue/reserve` input validation | Chat 1 | **FIXED** (convergence candidate `ce8d787`) | `security-certification.test.ts` (normal passing `it`) |
+| DQ-06 | Medium | `convex/jobQueue.ts` partition-scoped lease recovery | Chat 1 | **FIXED** (convergence candidate `503f726`) | `expanded-security-certification.test.ts` (normal passing `it`) |
 
 Severity scale: **Critical** = unauthorized dispatch, data loss, secret
 exposure; **High** = a required security or durability property does not hold
@@ -311,6 +312,17 @@ Fixed in PR #6 commit `0ba062f`. `reserve` / `release` / `size` are scoped to a
 complete `(tenantId, environment)` partition and never cross it; an incomplete
 partition is rejected (`INVALID_PARTITION`). Regression tests in
 `durable-queue-certification.test.ts` — passing.
+
+### DQ-06 — A partition-scoped reservation reclaimed another tenant's expired lease (FIXED)
+
+Fixed in convergence candidate `503f726`. `reclaimExpiredLeases` is now scoped to
+the caller's `(tenantId, environment)` partition when the reservation is scoped,
+using the `by_tenantId_environment_status_leaseExpiresAt` index. A reservation
+scoped to tenant A can no longer mutate (reclaim or dead-letter) tenant B's
+in-flight jobs. Only an unscoped operator sweep recovers across partitions.
+Regression test: `a partition-scoped reservation does not reclaim another
+tenant's expired lease` in `tests/certification/expanded-security-certification.test.ts`
+— normal passing `it`.
 
 ---
 
