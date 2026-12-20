@@ -160,6 +160,10 @@ function optionalPartition(body: Record<string, unknown>): {
     if (value === null) return null;
     out[key] = value;
   }
+  // A partition must be a complete pair. A partial partition is rejected
+  // rather than widened to the global (unscoped) index, which would let a
+  // caller reserve another tenant's work.
+  if ((out.tenantId === undefined) !== (out.environment === undefined)) return null;
   return out;
 }
 
@@ -275,8 +279,10 @@ http.route({
     const jobId = str(body, 'jobId');
     if (jobId === null) return errorResponse('INVALID_JOB_ID', 400);
     try {
+      const leaseOwner = str(body, 'leaseOwner') ?? undefined;
       const result = await ctx.runMutation(internal.jobQueue.ack, {
         jobId,
+        ...(leaseOwner !== undefined ? { leaseOwner } : {}),
         actor: queueActor(),
       });
       return jsonResponse(result, 200);
@@ -288,15 +294,16 @@ http.route({
 
 async function transitionHandler(
   request: Request,
-  run: (jobId: string, reason: string) => Promise<unknown>,
+  run: (jobId: string, reason: string, leaseOwner: string | undefined) => Promise<unknown>,
 ): Promise<Response> {
   const body = await readJsonObject(request);
   if (body === null) return errorResponse('INVALID_BODY', 400);
   const jobId = str(body, 'jobId');
   if (jobId === null) return errorResponse('INVALID_JOB_ID', 400);
   const reason = str(body, 'reason') ?? 'UNSPECIFIED';
+  const leaseOwner = str(body, 'leaseOwner') ?? undefined;
   try {
-    return jsonResponse(await run(jobId, reason), 200);
+    return jsonResponse(await run(jobId, reason, leaseOwner), 200);
   } catch {
     return errorResponse('TRANSITION_REJECTED', 409);
   }
@@ -311,10 +318,11 @@ http.route({
     }
     return await transitionHandler(
       request,
-      async (jobId, reason) =>
+      async (jobId, reason, leaseOwner) =>
         await ctx.runMutation(internal.jobQueue.deadLetter, {
           jobId,
           reason,
+          ...(leaseOwner !== undefined ? { leaseOwner } : {}),
           actor: queueActor(),
         }),
     );
@@ -330,10 +338,11 @@ http.route({
     }
     return await transitionHandler(
       request,
-      async (jobId, reason) =>
+      async (jobId, reason, leaseOwner) =>
         await ctx.runMutation(internal.jobQueue.hold, {
           jobId,
           reason,
+          ...(leaseOwner !== undefined ? { leaseOwner } : {}),
           actor: queueActor(),
         }),
     );
@@ -349,10 +358,11 @@ http.route({
     }
     return await transitionHandler(
       request,
-      async (jobId, reason) =>
+      async (jobId, reason, leaseOwner) =>
         await ctx.runMutation(internal.jobQueue.holdForReconciliation, {
           jobId,
           reason,
+          ...(leaseOwner !== undefined ? { leaseOwner } : {}),
           actor: queueActor(),
         }),
     );

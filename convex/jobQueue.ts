@@ -129,6 +129,41 @@ async function findByJobId(ctx: QueryCtx | MutationCtx, jobId: string) {
     .first();
 }
 
+/**
+ * Lease fencing. A job that is currently leased (IN_FLIGHT) may only be
+ * transitioned by the worker that holds the lease. If the lease has expired
+ * and been reclaimed by a different worker, the stale worker's transition is
+ * rejected instead of clobbering the new owner's work.
+ *
+ * A job that is NOT leased (READY / HELD / QUARANTINED) has no lease to fence,
+ * so the check is a no-op.
+ */
+function assertLeaseFence(
+  row: { jobId: string; status: JobQueueStatus; leaseOwner?: string },
+  leaseOwner: string | undefined,
+): void {
+  if (row.status !== 'IN_FLIGHT') return;
+  if (leaseOwner === undefined || row.leaseOwner !== leaseOwner) {
+    fail('CONFLICT', 'Lease fence mismatch: the job is leased to a different owner.', {
+      jobId: row.jobId,
+    });
+  }
+}
+
+/**
+ * A tenant/environment partition must be supplied as a complete pair. A partial
+ * partition is rejected rather than silently widened to the global (unscoped)
+ * index — that widening would let a caller reserve another tenant's work.
+ */
+function requireCompletePartition(
+  tenantId: string | undefined,
+  environment: string | undefined,
+): void {
+  if ((tenantId === undefined) !== (environment === undefined)) {
+    fail('VALIDATION_FAILED', 'tenantId and environment must be provided together.');
+  }
+}
+
 // --- enqueue ----------------------------------------------------------------
 
 export const enqueue = internalMutation({
@@ -167,11 +202,14 @@ export const enqueue = internalMutation({
     const existing = await findByJobId(ctx, args.jobId);
     if (existing !== null) {
       // Idempotent replay: same identity returns the existing row; a
-      // conflicting reuse of the same jobId fails closed.
+      // conflicting reuse of the same jobId fails closed. The payload is part
+      // of the identity: a replay that carries a DIFFERENT payload must never
+      // be silently accepted as if it had been stored.
       if (
         existing.type !== args.type ||
         existing.tenantId !== args.tenantId ||
-        existing.environment !== args.environment
+        existing.environment !== args.environment ||
+        existing.payloadJson !== args.payloadJson
       ) {
         fail('IDEMPOTENCY_CONFLICT', 'jobId already exists with a different identity.', {
           jobId: args.jobId,
@@ -299,6 +337,7 @@ export const reserve = internalMutation({
     }
     if (args.tenantId !== undefined) requireNonEmpty(args.tenantId, 'tenantId');
     if (args.environment !== undefined) requireNonEmpty(args.environment, 'environment');
+    requireCompletePartition(args.tenantId, args.environment);
 
     // Crash recovery: reclaim expired leases before handing out new work.
     await reclaimExpiredLeases(ctx, args.now, args.actor, MAX_SWEEP);
@@ -359,7 +398,7 @@ export const reserve = internalMutation({
 // --- ack --------------------------------------------------------------------
 
 export const ack = internalMutation({
-  args: { jobId: v.string(), actor: v.string() },
+  args: { jobId: v.string(), leaseOwner: v.optional(v.string()), actor: v.string() },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
   handler: async (ctx, args) => {
     requireNonEmpty(args.jobId, 'jobId');
@@ -369,6 +408,7 @@ export const ack = internalMutation({
     if (row.status !== 'IN_FLIGHT') {
       fail('CONFLICT', 'Only an in-flight job can be acknowledged.', { jobId: args.jobId });
     }
+    assertLeaseFence(row, args.leaseOwner);
     const now = Date.now();
     await ctx.db.patch(row._id, {
       status: 'ACKED',
@@ -392,7 +432,12 @@ export const ack = internalMutation({
 // --- dead-letter ------------------------------------------------------------
 
 export const deadLetter = internalMutation({
-  args: { jobId: v.string(), reason: v.string(), actor: v.string() },
+  args: {
+    jobId: v.string(),
+    reason: v.string(),
+    leaseOwner: v.optional(v.string()),
+    actor: v.string(),
+  },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
   handler: async (ctx, args) => {
     requireNonEmpty(args.jobId, 'jobId');
@@ -403,6 +448,7 @@ export const deadLetter = internalMutation({
       // Terminal: replay cannot resurrect or re-classify a finished job.
       return { jobId: args.jobId, status: row.status };
     }
+    assertLeaseFence(row, args.leaseOwner);
     const now = Date.now();
     await ctx.db.patch(row._id, {
       status: 'DEAD_LETTERED',
@@ -427,7 +473,12 @@ export const deadLetter = internalMutation({
 // --- hold (governance) ------------------------------------------------------
 
 export const hold = internalMutation({
-  args: { jobId: v.string(), reason: v.string(), actor: v.string() },
+  args: {
+    jobId: v.string(),
+    reason: v.string(),
+    leaseOwner: v.optional(v.string()),
+    actor: v.string(),
+  },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
   handler: async (ctx, args) => {
     requireNonEmpty(args.jobId, 'jobId');
@@ -442,6 +493,7 @@ export const hold = internalMutation({
       // An ambiguous delivery stays quarantined; a hold must not downgrade it.
       return { jobId: args.jobId, status: row.status };
     }
+    assertLeaseFence(row, args.leaseOwner);
     const now = Date.now();
     // NOTE: `attempt` is deliberately unchanged — a governance hold preserves
     // the accepted job without consuming its retry budget.
@@ -467,7 +519,12 @@ export const hold = internalMutation({
 // --- hold for reconciliation (ambiguous delivery) ---------------------------
 
 export const holdForReconciliation = internalMutation({
-  args: { jobId: v.string(), reason: v.string(), actor: v.string() },
+  args: {
+    jobId: v.string(),
+    reason: v.string(),
+    leaseOwner: v.optional(v.string()),
+    actor: v.string(),
+  },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
   handler: async (ctx, args) => {
     requireNonEmpty(args.jobId, 'jobId');
@@ -477,6 +534,7 @@ export const holdForReconciliation = internalMutation({
     if (row.status === 'ACKED' || row.status === 'DEAD_LETTERED') {
       return { jobId: args.jobId, status: row.status };
     }
+    assertLeaseFence(row, args.leaseOwner);
     const now = Date.now();
     await ctx.db.patch(row._id, {
       status: 'QUARANTINED',
@@ -513,6 +571,7 @@ export const release = internalMutation({
     requireNonNegativeInteger(args.now, 'now');
     if (args.tenantId !== undefined) requireNonEmpty(args.tenantId, 'tenantId');
     if (args.environment !== undefined) requireNonEmpty(args.environment, 'environment');
+    requireCompletePartition(args.tenantId, args.environment);
     const limit = Math.min(Math.max(args.limit ?? MAX_SWEEP, 1), MAX_SWEEP);
 
     const scopedTenant = args.tenantId;
@@ -576,6 +635,7 @@ export const size = internalQuery({
     acked: v.number(),
   }),
   handler: async (ctx, args) => {
+    requireCompletePartition(args.tenantId, args.environment);
     const scopedTenant = args.tenantId;
     const scopedEnvironment = args.environment;
     const scoped = scopedTenant !== undefined && scopedEnvironment !== undefined;

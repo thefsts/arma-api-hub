@@ -366,13 +366,13 @@ describe('durable queue — transitions', () => {
     await enqueue(t);
     await reserve(t);
 
-    const acked = await post(t, '/queue/ack', { jobId: 'job-0001' });
+    const acked = await post(t, '/queue/ack', { jobId: 'job-0001', leaseOwner: 'worker-a' });
     expect(acked.status).toBe(200);
     expect(acked.body['status']).toBe('ACKED');
     expect((await row(t, 'job-0001'))?.status).toBe('ACKED');
     expect(await auditActions(t)).toContain('jobQueue.ack');
 
-    const replay = await post(t, '/queue/ack', { jobId: 'job-0001' });
+    const replay = await post(t, '/queue/ack', { jobId: 'job-0001', leaseOwner: 'worker-a' });
     expect(replay.status).toBe(409);
   });
 
@@ -390,10 +390,15 @@ describe('durable queue — transitions', () => {
     const first = await post(t, '/queue/dead-letter', {
       jobId: 'job-0001',
       reason: 'MAX_ATTEMPTS',
+      leaseOwner: 'worker-a',
     });
     expect(first.body['status']).toBe('DEAD_LETTERED');
 
-    const replay = await post(t, '/queue/dead-letter', { jobId: 'job-0001', reason: 'OTHER' });
+    const replay = await post(t, '/queue/dead-letter', {
+      jobId: 'job-0001',
+      reason: 'OTHER',
+      leaseOwner: 'worker-a',
+    });
     expect(replay.body['status']).toBe('DEAD_LETTERED');
     expect((await row(t, 'job-0001'))?.reason).toBe('MAX_ATTEMPTS');
 
@@ -407,7 +412,11 @@ describe('durable queue — transitions', () => {
     await enqueue(t, { attempt: 1 });
     await reserve(t);
 
-    const held = await post(t, '/queue/hold', { jobId: 'job-0001', reason: 'KILL_SWITCH_ENGAGED' });
+    const held = await post(t, '/queue/hold', {
+      jobId: 'job-0001',
+      reason: 'KILL_SWITCH_ENGAGED',
+      leaseOwner: 'worker-a',
+    });
     expect(held.status).toBe(200);
     expect(held.body['status']).toBe('HELD');
 
@@ -440,6 +449,7 @@ describe('durable queue — transitions', () => {
     const quarantined = await post(t, '/queue/reconcile', {
       jobId: 'job-0001',
       reason: 'AMBIGUOUS_DELIVERY',
+      leaseOwner: 'worker-a',
     });
     expect(quarantined.status).toBe(200);
     expect(quarantined.body['status']).toBe('QUARANTINED');
@@ -470,8 +480,8 @@ describe('durable queue — transitions', () => {
     });
     await reserve(t, { leaseOwner: 'w', tenantId: TENANT_A, environment: ENV });
     await reserve(t, { leaseOwner: 'w', tenantId: TENANT_B, environment: ENV });
-    await post(t, '/queue/hold', { jobId: 'job-a', reason: 'KILL_SWITCH' });
-    await post(t, '/queue/hold', { jobId: 'job-b', reason: 'KILL_SWITCH' });
+    await post(t, '/queue/hold', { jobId: 'job-a', reason: 'KILL_SWITCH', leaseOwner: 'w' });
+    await post(t, '/queue/hold', { jobId: 'job-b', reason: 'KILL_SWITCH', leaseOwner: 'w' });
 
     const released = await post(t, '/queue/release', {
       now: NOW + 1_000,
@@ -635,5 +645,153 @@ describe('durable queue — worker client contract', () => {
     const reclaimed = await restarted.reserve(NOW + 5_000);
     expect(reclaimed?.jobId).toBe('job-restart');
     expect((await row(t, 'job-restart'))?.leaseOwner).toBe('worker-b');
+  });
+});
+
+// ============================================================================
+// Release-blocking hardening: payload idempotency, lease fencing, partitions
+// ============================================================================
+
+describe('durable queue — conflicting idempotent payloads', () => {
+  it('rejects a replay of the same jobId that carries a DIFFERENT payload', async () => {
+    const t = setup();
+    const first = await enqueue(t);
+    expect(first.body['created']).toBe(true);
+
+    const conflict = await enqueue(t, {
+      payload: { request: { tenantId: TENANT_A, environment: ENV, amount: 999 } },
+    });
+    expect(conflict.status).toBe(409);
+    expect(conflict.body['error']).toBe('ENQUEUE_REJECTED');
+
+    // The original payload is preserved; the conflicting one was never stored.
+    const stored = await row(t, 'job-0001');
+    expect(stored?.payloadJson).toBe(
+      JSON.stringify({ request: { tenantId: TENANT_A, environment: ENV } }),
+    );
+    const rows = await t.run(async (ctx) => await ctx.db.query('jobQueue').collect());
+    expect(rows).toHaveLength(1);
+  });
+
+  it('still accepts a byte-identical replay as idempotent', async () => {
+    const t = setup();
+    await enqueue(t);
+    const replay = await enqueue(t);
+    expect(replay.status).toBe(200);
+    expect(replay.body['created']).toBe(false);
+  });
+});
+
+describe('durable queue — lease fencing', () => {
+  it('rejects a stale lease owner ack after the lease was reclaimed', async () => {
+    const t = setup();
+    await enqueue(t);
+    await reserve(t, { leaseOwner: 'worker-a', leaseMs: 1_000 });
+    // worker-a dies; worker-b reclaims the expired lease.
+    await reserve(t, { now: NOW + 5_000, leaseOwner: 'worker-b', leaseMs: 60_000 });
+    expect((await row(t, 'job-0001'))?.leaseOwner).toBe('worker-b');
+
+    // The stale worker's ack is fenced out.
+    const stale = await post(t, '/queue/ack', { jobId: 'job-0001', leaseOwner: 'worker-a' });
+    expect(stale.status).toBe(409);
+    expect((await row(t, 'job-0001'))?.status).toBe('IN_FLIGHT');
+
+    // The real owner can still ack.
+    const owned = await post(t, '/queue/ack', { jobId: 'job-0001', leaseOwner: 'worker-b' });
+    expect(owned.status).toBe(200);
+    expect(owned.body['status']).toBe('ACKED');
+  });
+
+  it('rejects an unfenced ack of a leased job (fail closed)', async () => {
+    const t = setup();
+    await enqueue(t);
+    await reserve(t, { leaseOwner: 'worker-a' });
+    const unfenced = await post(t, '/queue/ack', { jobId: 'job-0001' });
+    expect(unfenced.status).toBe(409);
+    expect((await row(t, 'job-0001'))?.status).toBe('IN_FLIGHT');
+  });
+
+  it('fences hold, dead-letter and quarantine to the lease owner', async () => {
+    const t = setup();
+    await enqueue(t, { jobId: 'job-hold' });
+    await enqueue(t, { jobId: 'job-dlq' });
+    await enqueue(t, { jobId: 'job-quar' });
+    await reserve(t, { leaseOwner: 'worker-a' });
+    await reserve(t, { leaseOwner: 'worker-a' });
+    await reserve(t, { leaseOwner: 'worker-a' });
+
+    for (const path of ['/queue/hold', '/queue/dead-letter', '/queue/reconcile']) {
+      const jobId =
+        path === '/queue/hold'
+          ? 'job-hold'
+          : path === '/queue/dead-letter'
+            ? 'job-dlq'
+            : 'job-quar';
+      const stale = await post(t, path, { jobId, reason: 'X', leaseOwner: 'worker-other' });
+      expect(stale.status).toBe(409);
+      expect((await row(t, jobId))?.status).toBe('IN_FLIGHT');
+
+      const owned = await post(t, path, { jobId, reason: 'X', leaseOwner: 'worker-a' });
+      expect(owned.status).toBe(200);
+    }
+  });
+
+  it('does not fence a job that holds no lease (READY)', async () => {
+    const t = setup();
+    await enqueue(t);
+    // READY job: no lease to fence, so a governance hold still applies.
+    const held = await post(t, '/queue/hold', { jobId: 'job-0001', reason: 'KILL_SWITCH' });
+    expect(held.status).toBe(200);
+    expect(held.body['status']).toBe('HELD');
+  });
+});
+
+describe('durable queue — tenant partition integrity', () => {
+  it('rejects a partial partition instead of widening to the global index', async () => {
+    const t = setup();
+    await enqueue(t, {
+      jobId: 'job-a',
+      payload: { request: { tenantId: TENANT_A, environment: ENV } },
+    });
+
+    const partial = await post(t, '/queue/reserve', {
+      now: NOW,
+      leaseOwner: 'worker-x',
+      leaseMs: 60_000,
+      tenantId: 'SYNTH-TENANT-OTHER',
+    });
+    expect(partial.status).toBe(400);
+    expect(partial.body['error']).toBe('INVALID_PARTITION');
+    // The job was not handed to the wrong tenant.
+    expect((await row(t, 'job-a'))?.status).toBe('READY');
+  });
+
+  it('rejects a partial partition on release and size', async () => {
+    const t = setup();
+    const release = await post(t, '/queue/release', { now: NOW, environment: ENV });
+    expect(release.status).toBe(400);
+    expect(release.body['error']).toBe('INVALID_PARTITION');
+
+    const size = await post(t, '/queue/size', { tenantId: TENANT_A });
+    expect(size.status).toBe(400);
+    expect(size.body['error']).toBe('INVALID_PARTITION');
+  });
+
+  it('a complete partition still isolates tenants', async () => {
+    const t = setup();
+    await enqueue(t, {
+      jobId: 'job-a',
+      payload: { request: { tenantId: TENANT_A, environment: ENV } },
+    });
+    const other = await post(t, '/queue/reserve', {
+      now: NOW,
+      leaseOwner: 'worker-x',
+      leaseMs: 60_000,
+      tenantId: 'SYNTH-TENANT-OTHER',
+      environment: ENV,
+    });
+    expect(other.status).toBe(200);
+    expect(other.body['job']).toBeNull();
+    expect((await row(t, 'job-a'))?.status).toBe('READY');
   });
 });

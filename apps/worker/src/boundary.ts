@@ -569,20 +569,29 @@ export class HttpDurableQueue<T = unknown> implements Queue<T> {
     return record['job'] === undefined || record['job'] === null ? null : (record['job'] as Job<T>);
   }
 
+  /**
+   * The lease fence this worker presents on every transition. A job leased to
+   * a different worker is rejected, so a stale worker whose lease expired and
+   * was reclaimed cannot clobber the new owner's work.
+   */
+  private fence(): { leaseOwner?: string } {
+    return this.deps.leaseOwner !== undefined ? { leaseOwner: this.deps.leaseOwner } : {};
+  }
+
   async ack(jobId: string): Promise<void> {
-    await this.call('/ack', { jobId });
+    await this.call('/ack', { jobId, ...this.fence() });
   }
 
   async deadLetter(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/dead-letter', { jobId: job.jobId, reason });
+    await this.call('/dead-letter', { jobId: job.jobId, reason, ...this.fence() });
   }
 
   async hold(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/hold', { jobId: job.jobId, reason });
+    await this.call('/hold', { jobId: job.jobId, reason, ...this.fence() });
   }
 
   async holdForReconciliation(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/reconcile', { jobId: job.jobId, reason });
+    await this.call('/reconcile', { jobId: job.jobId, reason, ...this.fence() });
   }
 
   async release(now: number): Promise<number> {
