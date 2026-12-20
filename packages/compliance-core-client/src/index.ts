@@ -793,3 +793,9 @@ export interface ComplianceCoreTransport {
   /** Connector health for the Compliance Core connection. */
   health(): Promise<TransportHealth>;
 }
+
+// Phase 9 · Chat 2 — compatible Compliance Core transport adapter.
+// Models the Core's ACTUAL declared invocation surface (Convex service
+// functions) instead of the assumed HTTP paths. Fails closed when no
+// owner-confirmed endpoint contract is supplied.
+export * from './core-transport.js';
