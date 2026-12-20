@@ -15,6 +15,7 @@ export * from './denial-map.js';
 export * from './manifest.js';
 export * from './envelope.js';
 export * from './transport.js';
+export * from './http-transport.js';
 export * from './retry.js';
 export * from './health.js';
 export * from './client.js';
