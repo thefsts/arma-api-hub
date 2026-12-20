@@ -1,0 +1,161 @@
+# AI Hub Integration — Reconciliation (Chat 2)
+
+**Repository:** `thefsts/arma-api-hub`
+**Lane:** Phase 9 — Chat 2 (Cross-System Integration / Governed SDK)
+**Coordinate against:** `thefsts/fsts-ai-hub` issue #10 (proposed service-request
+delivery interface)
+
+> **Access constraint (recorded honestly).** Only `thefsts/arma-api-hub` is
+> accessible to this lane. `thefsts/fsts-ai-hub` — including issue #10 and the
+> existing `/v1/operations` connector — **could not be inspected**. Every
+> statement below about the AI Hub side is therefore a *requirement or a
+> question*, not a claim about what the AI Hub repository currently contains.
+> Nothing here invents an endpoint, a scope, a key, or an authority that is not
+> already present in `arma-api-hub`. The reconciliation is **blocked on
+> AI-Hub-side confirmation** and is documented as such.
+
+---
+
+## 1. Architectural boundary (authoritative — do not duplicate)
+
+The unified FSTS architecture assigns cost and governance authority as follows:
+
+| System | Owns |
+| --- | --- |
+| **ARMA API Hub** | Governed integration, service authentication, transport, external connectors, **external API costs**. |
+| **FSTS AI Hub** | AI governance, models, tokens, agents, **AI execution costs**. |
+| **Compliance Core** | Compliance frameworks, controls, policies, compliance decisions. |
+| **QUALIVANTA** | Verified QA evidence, testing, release assurance, GOLD certification. |
+| **REGIVANTA** | Operational oversight, incidents, risk, drift, financial governance. |
+
+The API Hub **must not** recreate AI model/provider routing, token accounting, or
+AI cost authority. The AI Hub **must not** recreate API billing, connector
+quota, webhook cost, or external vendor charge. When an AI execution calls an
+external API through the Hub, the AI Hub **references** the API Hub's
+authoritative cost event; it never emits a second authoritative vendor charge.
+
+This boundary is already encoded inside `arma-api-hub`:
+
+- `packages/contracts/src/cost.ts` — `aiExecutionCostReferenceSchema`
+  (`sourceHub: 'FSTS_AI_HUB'`, carries **no monetary amount**).
+- `docs/architecture/COST-OWNERSHIP-BOUNDARIES.md` — single ordered flow; the
+  AI Hub associates, the API Hub owns the charge.
+- `docs/architecture/API-COST-AND-USAGE-GUARD.md` — the AI Hub handoff contract.
+- `docs/decisions/0004-cost-ownership-and-normalized-events.md` — the ADR.
+- `contracts/cost/apiHub.aiExecutionCostReference.example.json` — sanitized
+  fixture.
+
+---
+
+## 2. What exists in `arma-api-hub` today (verified)
+
+| Artifact | Role | Status |
+| --- | --- | --- |
+| `aiExecutionCostReferenceSchema` (`packages/contracts/src/cost.ts`) | Versioned AI Hub → API Hub cost reference; references an API Hub cost event, no monetary field. | **Present, tested.** |
+| `contracts/cost/apiHub.aiExecutionCostReference.example.json` | Sanitized fixture for the reference contract. | **Present.** |
+| `contracts/events/apiHub.connector.health.json` | Connector health event shape (`connectorId`, `status`, `checkedAt`, `killSwitchEngaged`, `dependencyCount`). | **Present.** |
+| `contracts/api/apiHub.receipt.verify.json` | Receipt verification request shape (`receiptId`, `subjectId`, `subjectType`, `receiptHash`, `issuer`). | **Present.** |
+| `contracts/receipts/signed-receipt.example.json` | Signed acceptance receipt shape. | **Present.** |
+| `packages/compliance-core-client/src/core-transport.ts` | Shared signed-receipt verification primitives (`verifySignedReceipt`, `buildSignedReceipt`, `computeReceiptHash`). | **Present, tested.** |
+| `contracts/governed-product/fixtures/v1.0.0/**` | Versioned fixtures (signed receipts, health, readiness) for consumer systems. | **Present, tested.** |
+
+**There is no `/v1/operations` connector in `arma-api-hub`.** The Hub's Phase 0
+HTTP surface declares only `GET /healthz`, `GET /readyz`, and `POST /v1/validate`
+(`apps/api/src/app.ts`). The `/v1/operations` connector referenced by the
+directive lives on the **AI Hub** side and could not be inspected. This lane did
+**not** create a competing connector.
+
+---
+
+## 3. Reconciliation items (against AI Hub issue #10)
+
+Each item states the requirement the API Hub can satisfy and the question that
+must be answered on the AI Hub side before any live integration.
+
+### 3.1 Existing `/v1/operations` connector
+
+- **API Hub position:** the Hub will not introduce a second, competing connector
+  or an unapproved breaking contract. The existing `/v1/operations` connector is
+  the AI Hub's surface; the API Hub is a *consumer/peer*, not a replacement.
+- **Blocked question:** the exact request/response shape, authentication, and
+  version of `/v1/operations` are not visible from this repo. Confirm them from
+  `fsts-ai-hub` issue #10 before any code is written against them.
+
+### 3.2 Proposed service-request delivery interface
+
+- **API Hub position:** any Hub → AI Hub delivery must reuse the existing
+  governed envelope and the shared signed-receipt contract — not a new bespoke
+  protocol. The API Hub's own `ComplianceCoreTransport` /
+  `HttpHubTransport` are the reference implementations of the delivery +
+  receipt pattern.
+- **Requirement:** the AI Hub must publish an owner-confirmed endpoint contract
+  (base URL, explicit paths, environment, apiVersion) before the Hub will call
+  it. No default path is assumed.
+
+### 3.3 Service authentication and signed envelopes
+
+- **API Hub position:** the Hub authenticates to the AI Hub with a service
+  identity and a signed governed envelope (14 signed fields, HMAC-SHA256,
+  canonicalized payload, payload hash, nonce, freshness, idempotency).
+- **Requirement:** the AI Hub must define how it verifies the Hub's service
+  identity and the envelope signature.
+
+### 3.4 Signed acceptance receipts
+
+- **API Hub position:** the AI Hub must return a **signed acceptance receipt**
+  (`signedReceiptSchema`) for every accepted delivery. The API Hub verifies it
+  with `verifySignedReceipt` — issuer trust, key trust, request binding,
+  correlation, body hash, receipt hash, signature, status consistency, and
+  freshness.
+- **Invariant:** `ACCEPTED` is acceptance for processing, **never** completed
+  execution and never a compliance verdict (`RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION`).
+  `REJECTED` / `DEAD_LETTERED` receipts are terminal failures.
+
+### 3.5 Trusted issuers, keys, and credential rotation
+
+- **API Hub position:** receipt verification requires a trusted issuer, a
+  trusted key id, and a secret resolved out-of-band. The shared
+  `ReceiptVerificationConfig` supports `expectedIssuer`, `expectedKeyId`, and
+  `secret`.
+- **Requirement:** the AI Hub must publish its trusted issuer id, key id, and a
+  rotation procedure. The API Hub will not accept an untrusted issuer or key
+  (`RECEIPT_ISSUER_UNTRUSTED` / `RECEIPT_KEY_UNTRUSTED`). Rotation must overlap
+  so an in-flight receipt is never orphaned.
+
+### 3.6 Correlation, causation, and idempotency identifiers
+
+- **API Hub position:** every delivery carries `correlationId` and `causationId`
+  (optional) and an `idempotencyKey`. The signed receipt must echo the
+  `correlationId` and bind the `requestId` and body hash.
+- **Requirement:** the AI Hub must honour idempotency on the `idempotencyKey`
+  and return `DUPLICATE` for a replay, not a second side effect.
+
+### 3.7 API Hub authoritative external cost-event references
+
+- **API Hub position:** the API Hub is the authoritative source for external API
+  cost. The AI Hub references the API Hub cost event via
+  `aiExecutionCostReferenceSchema` — **no monetary amount**, no re-pricing, no
+  second authoritative charge. This prevents duplicate authoritative cost events.
+- **Requirement:** the AI Hub must accept a reference by `apiHubCostEventId`
+  and must never emit a competing vendor charge for the same call.
+
+---
+
+## 4. What this lane did NOT do
+
+- Did **not** create a competing AI Hub connector.
+- Did **not** introduce an unapproved breaking contract.
+- Did **not** invent an AI Hub endpoint, key, issuer, or scope.
+- Did **not** duplicate AI routing or AI cost authority.
+- Did **not** activate any product or deploy to production.
+
+---
+
+## 5. Blocked dependency
+
+**AI Hub issue #10 (`thefsts/fsts-ai-hub/issues/10`) is inaccessible from this
+lane.** The `/v1/operations` connector shape, the AI Hub service identity, its
+receipt issuer/key material, and its rotation procedure must be supplied by the
+AI Hub owner before live integration can be implemented. Until then the API Hub
+side is complete and tested against the shared contracts, and fails closed on
+any unconfirmed AI Hub endpoint or untrusted receipt.

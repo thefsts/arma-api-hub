@@ -18,6 +18,7 @@
     "start": "node dist/server.js"
   },
   "dependencies": {
+    "@arma/compliance-core-client": "workspace:*",
     "@arma/config": "workspace:*",
     "@arma/contracts": "workspace:*",
     "@arma/crypto": "workspace:*",

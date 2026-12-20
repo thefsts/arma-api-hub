@@ -24,6 +24,8 @@ import {
   contractKindValidator,
   contractStatusValidator,
   costExportTargetValidator,
+  costReconciliationStatusValidator,
+  costReconciliationResolutionValidator,
   costFailureClassValidator,
   costStatusValidator,
   credentialStateValidator,
@@ -42,6 +44,14 @@ import {
   observationKindValidator,
   onboardingStateValidator,
   operationalStateValidator,
+  operationalEventKindValidator,
+  operationalEventCategoryValidator,
+  operationalEventSeverityValidator,
+  componentKindValidator,
+  deliveryAttemptOutcomeValidator,
+  jobQueueStatusValidator,
+  operationalOutboxEventTypeValidator,
+  operationalOutboxStatusValidator,
   optimizationKindValidator,
   outcomeValidator,
   ownershipValidator,
@@ -750,11 +760,40 @@ export default defineSchema({
     contractVersion: v.string(),
     schemaVersion: v.string(),
     correlationId: v.string(),
+    idempotencyKey: v.optional(v.string()),
     exportedAt: v.number(),
   })
     .index('by_exportReceiptId', ['exportReceiptId'])
     .index('by_target', ['target'])
     .index('by_billingPeriod', ['billingPeriod'])
+    .index('by_correlationId', ['correlationId'])
+    .index('by_idempotencyKey', ['idempotencyKey']),
+
+  // Ambiguous vendor delivery reconciliation. When a vendor call's outcome is
+  // uncertain (e.g. a timeout after the vendor may have charged), the charge is
+  // NOT recorded twice. An OPEN reconciliation holds the ambiguity until it is
+  // resolved to CONFIRMED_CHARGED, CONFIRMED_NOT_CHARGED, or
+  // DUPLICATE_SUPPRESSED. Exactly one row may exist per costEventId.
+  costReconciliations: defineTable({
+    reconciliationId: v.string(),
+    costEventId: v.string(),
+    vendorId: v.string(),
+    connectorId: v.string(),
+    requestId: v.string(),
+    correlationId: v.string(),
+    causationId: v.optional(v.string()),
+    idempotencyKey: v.string(),
+    ambiguousReason: v.string(),
+    status: costReconciliationStatusValidator,
+    resolution: v.optional(costReconciliationResolutionValidator),
+    resolvedBy: v.optional(v.string()),
+    resolvedAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index('by_reconciliationId', ['reconciliationId'])
+    .index('by_costEventId', ['costEventId'])
+    .index('by_status', ['status'])
+    .index('by_vendorId', ['vendorId'])
     .index('by_correlationId', ['correlationId']),
 
   // Product onboarding registry (Phase 8).
@@ -788,6 +827,11 @@ export default defineSchema({
     .index('by_onboardingId', ['onboardingId'])
     .index('by_productId', ['productId'])
     .index('by_productId_tenantId', ['productId', 'tenantId'])
+    // Exact binding index: (productId, tenantId, environment) is the routing
+    // authority key. A composite index lets registration and routing query the
+    // EXACT binding (never a bounded `.take(N)` scan whose limit could hide a
+    // conflicting sibling), so uniqueness is provable rather than inferred.
+    .index('by_productId_tenantId_environment', ['productId', 'tenantId', 'environment'])
     .index('by_state', ['state']),
 
   // ==========================================================================
@@ -892,4 +936,244 @@ export default defineSchema({
     .index('by_windowId', ['windowId'])
     .index('by_windowStart', ['windowStart'])
     .index('by_windowEnd', ['windowEnd']),
+
+  // ==========================================================================
+  // Operational events / component health / operational metrics (Phase 9,
+  // Chat 3). These extend the transport observation stream with the bounded
+  // operational signals operators act on: credential expiration and
+  // revocation, kill-switch and vendor-shutdown transitions, spending-limit
+  // events, incident references, and reconciliation. Every row carries
+  // complianceClaim=NONE and certificationClaim=NONE. No free-text payload.
+  // ==========================================================================
+  operationalEvents: defineTable({
+    eventId: v.string(),
+    eventKind: operationalEventKindValidator,
+    category: operationalEventCategoryValidator,
+    severity: operationalEventSeverityValidator,
+    environment: environmentValidator,
+    observedAt: v.number(),
+    serviceId: v.optional(v.string()),
+    tenantId: v.optional(v.string()),
+    productId: v.optional(v.string()),
+    connectorId: v.optional(v.string()),
+    vendorId: v.optional(v.string()),
+    credentialId: v.optional(v.string()),
+    incidentRef: v.optional(v.string()),
+    subjectRef: v.optional(v.string()),
+    reason: v.optional(v.string()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+    expiresAt: v.optional(v.number()),
+  })
+    .index('by_eventId', ['eventId'])
+    .index('by_kind_observedAt', ['eventKind', 'observedAt'])
+    .index('by_category_observedAt', ['category', 'observedAt'])
+    .index('by_environment_observedAt', ['environment', 'observedAt'])
+    .index('by_tenantId_observedAt', ['tenantId', 'observedAt'])
+    .index('by_incidentRef_observedAt', ['incidentRef', 'observedAt'])
+    .index('by_expiresAt', ['expiresAt']),
+
+  // Component health snapshots for connectors, vendors, workers, queues, the
+  // routing gate, dependencies and the service. Readiness is derived from the
+  // latest snapshot per component, never asserted by a caller.
+  componentHealthSnapshots: defineTable({
+    snapshotId: v.string(),
+    componentId: v.string(),
+    componentKind: componentKindValidator,
+    environment: environmentValidator,
+    mandatory: v.boolean(),
+    state: operationalStateValidator,
+    observedAt: v.number(),
+    reason: v.optional(v.string()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  })
+    .index('by_snapshotId', ['snapshotId'])
+    .index('by_componentId_observedAt', ['componentId', 'observedAt'])
+    .index('by_componentKind_observedAt', ['componentKind', 'observedAt'])
+    .index('by_environment_observedAt', ['environment', 'observedAt'])
+    .index('by_state', ['state']),
+
+  // Bounded operational metrics windows (throughput, retry, held-job,
+  // dead-letter, reconciliation, latency). Recomputed from bounded counters;
+  // targetClass is always INTERNAL_OPERATIONAL_TARGET.
+  operationalMetricsWindows: defineTable({
+    windowId: v.string(),
+    windowStart: v.number(),
+    windowEnd: v.number(),
+    environment: environmentValidator,
+    throughputRequests: v.number(),
+    throughputSuccesses: v.number(),
+    throughputFailures: v.number(),
+    throughputPerSecond: v.number(),
+    retries: v.number(),
+    retryRate: v.number(),
+    heldJobs: v.number(),
+    heldJobRate: v.number(),
+    deadLettered: v.number(),
+    deadLetterRate: v.number(),
+    reconciliationRequired: v.number(),
+    reconciliationResolved: v.number(),
+    reconciliationOpen: v.number(),
+    reconciliationResolutionRatio: v.number(),
+    latencyP50Ms: v.number(),
+    latencyP95Ms: v.number(),
+    latencyP99Ms: v.number(),
+    targetClass: v.literal('INTERNAL_OPERATIONAL_TARGET'),
+    complianceClaim: v.literal('NONE'),
+    breaches: v.array(v.string()),
+    createdAt: v.number(),
+  })
+    .index('by_windowId', ['windowId'])
+    .index('by_windowStart', ['windowStart'])
+    .index('by_environment_windowStart', ['environment', 'windowStart']),
+
+  // ==========================================================================
+  // Durable operational delivery / outbox (Phase 9, Chat 3).
+  //
+  // An operational export is durable only when it is ENQUEUED here, claimed
+  // under a lease, attempted a bounded number of times, and ACKNOWLEDGED by
+  // the receiving system. The payload is canonical redacted JSON with a
+  // SHA-256 digest; no secret, credential, request body or tenant payload is
+  // ever stored. An in-process buffer is NOT authoritative.
+  //
+  // The outbox is API Hub-owned transport state. It is NOT an enterprise
+  // incident record (REGIVANTA owns incident lifecycle) and NOT a financial
+  // record (REGIVANTA owns allocation and margin; apiCostEvents stays the
+  // canonical cost authority).
+  // ==========================================================================
+  operationalOutbox: defineTable({
+    outboxId: v.string(),
+    exportId: v.string(),
+    eventType: operationalOutboxEventTypeValidator,
+    schemaVersion: v.string(),
+    environment: environmentValidator,
+    serviceId: v.string(),
+    tenantId: v.optional(v.string()),
+    correlationId: v.string(),
+    causationId: v.optional(v.string()),
+    idempotencyKey: v.string(),
+    payloadJson: v.string(),
+    payloadDigest: v.string(),
+    status: operationalOutboxStatusValidator,
+    attempts: v.number(),
+    maxAttempts: v.number(),
+    nextAttemptAt: v.optional(v.number()),
+    lastAttemptAt: v.optional(v.number()),
+    lastErrorCode: v.optional(v.string()),
+    leaseOwner: v.optional(v.string()),
+    leaseExpiresAt: v.optional(v.number()),
+    ackReference: v.optional(v.string()),
+    acknowledgedBy: v.optional(v.string()),
+    acknowledgedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    expiresAt: v.optional(v.number()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  })
+    .index('by_outboxId', ['outboxId'])
+    .index('by_exportId', ['exportId'])
+    .index('by_idempotencyKey', ['idempotencyKey'])
+    .index('by_status_nextAttemptAt', ['status', 'nextAttemptAt'])
+    .index('by_environment_status', ['environment', 'status'])
+    .index('by_environment_createdAt', ['environment', 'createdAt'])
+    .index('by_eventType_createdAt', ['eventType', 'createdAt'])
+    .index('by_correlationId', ['correlationId'])
+    .index('by_expiresAt', ['expiresAt']),
+
+  // Bounded delivery-attempt log. One row per attempt; never rewritten.
+  operationalOutboxAttempts: defineTable({
+    attemptId: v.string(),
+    outboxId: v.string(),
+    exportId: v.string(),
+    attemptNumber: v.number(),
+    outcome: deliveryAttemptOutcomeValidator,
+    errorCode: v.optional(v.string()),
+    leaseOwner: v.optional(v.string()),
+    startedAt: v.number(),
+    finishedAt: v.number(),
+    environment: environmentValidator,
+  })
+    .index('by_attemptId', ['attemptId'])
+    .index('by_outboxId_attemptNumber', ['outboxId', 'attemptNumber'])
+    .index('by_outboxId_startedAt', ['outboxId', 'startedAt'])
+    .index('by_environment_finishedAt', ['environment', 'finishedAt']),
+
+  // Acknowledgements. One per exportId; a replay with the same idempotencyKey
+  // and ackReference is idempotent, a differing replay is a conflict.
+  operationalExportAcks: defineTable({
+    ackId: v.string(),
+    exportId: v.string(),
+    outboxId: v.string(),
+    idempotencyKey: v.string(),
+    acknowledgedBy: v.string(),
+    ackReference: v.string(),
+    acknowledgedAt: v.number(),
+    environment: environmentValidator,
+    correlationId: v.string(),
+    replayDigest: v.string(),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  })
+    .index('by_ackId', ['ackId'])
+    .index('by_exportId', ['exportId'])
+    .index('by_outboxId', ['outboxId'])
+    .index('by_idempotencyKey', ['idempotencyKey'])
+    .index('by_environment_acknowledgedAt', ['environment', 'acknowledgedAt']),
+  // Durable governed job queue (Phase 8)
+  //
+  // Backing store for the worker's HttpDurableQueue client. Convex mutations
+  // are serializable, so a single mutation is the atomic unit for reserve,
+  // ack, hold, quarantine, release and dead-letter. Jobs carry their own
+  // tenant/environment partition so one tenant's worker can never reserve
+  // another tenant's work. `payloadJson` is the bounded JSON job payload
+  // (never a secret; the governed request carries only references/hashes).
+  // ==========================================================================
+  jobQueue: defineTable({
+    jobId: v.string(),
+    type: v.string(),
+    payloadJson: v.string(),
+    attempt: v.number(),
+    maxAttempts: v.number(),
+    enqueuedAt: v.number(),
+    availableAt: v.number(),
+    status: jobQueueStatusValidator,
+    tenantId: v.string(),
+    environment: v.string(),
+    leaseOwner: v.optional(v.string()),
+    leaseExpiresAt: v.optional(v.number()),
+    leaseRecoveries: v.number(),
+    reservedAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+    reason: v.optional(v.string()),
+    updatedAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index('by_jobId', ['jobId'])
+    .index('by_status_availableAt', ['status', 'availableAt'])
+    .index('by_status_leaseExpiresAt', ['status', 'leaseExpiresAt'])
+    .index('by_status_enqueuedAt', ['status', 'enqueuedAt'])
+    .index('by_tenantId_environment_status_availableAt', [
+      'tenantId',
+      'environment',
+      'status',
+      'availableAt',
+    ])
+    .index('by_tenantId_environment_status_enqueuedAt', [
+      'tenantId',
+      'environment',
+      'status',
+      'enqueuedAt',
+    ])
+    // Partition-scoped expired-lease recovery. A reservation scoped to one
+    // tenant/environment partition must never sweep (or reclaim) another
+    // partition's expired leases; this index bounds the recovery query to the
+    // caller's own partition.
+    .index('by_tenantId_environment_status_leaseExpiresAt', [
+      'tenantId',
+      'environment',
+      'status',
+      'leaseExpiresAt',
+    ]),
 });

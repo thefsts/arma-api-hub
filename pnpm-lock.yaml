@@ -58,6 +58,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../../packages/compliance-core-client
       '@arma/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -90,6 +93,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../../packages/compliance-core-client
       '@arma/config':
         specifier: workspace:*
         version: link:../../packages/config

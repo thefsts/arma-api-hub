@@ -25,7 +25,7 @@ import {
   PRODUCT_ID_PATTERN,
   RETRY_SCHEDULE_MS,
 } from './constants.js';
-import type { Environment, HealthStatus } from './constants.js';
+import type { Environment, HealthStatus, RetryDisposition } from './constants.js';
 import { mapCoreDenial } from './denial-map.js';
 import { boundedFailure } from './errors.js';
 import type { BoundedFailure, GovernedResult } from './errors.js';
@@ -90,6 +90,22 @@ export interface GovernedProductClient {
   call(operationId: string, input: OperationInput): Promise<GovernedResult<unknown>>;
   /** Observational health. Never a compliance verdict. */
   health(): Promise<HealthReport>;
+}
+
+const DISPOSITION_RANK: Readonly<Record<RetryDisposition, number>> = Object.freeze({
+  CLEAN_RETRYABLE: 0,
+  TERMINAL: 1,
+  HELD: 2,
+  AMBIGUOUS: 3,
+});
+
+/** Most conservative of two dispositions; never weakens an uncertain outcome. */
+function combineDisposition(
+  transport: RetryDisposition | undefined,
+  mapped: RetryDisposition,
+): RetryDisposition {
+  if (transport === undefined) return mapped;
+  return DISPOSITION_RANK[transport] >= DISPOSITION_RANK[mapped] ? transport : mapped;
 }
 
 let counter = 0;
@@ -360,9 +376,14 @@ export function createGovernedProductClient(config: GovernedClientConfig): Gover
       return Object.freeze({ ok: true as const, data: response.body, correlationId, requestId });
     }
     const mapped = mapCoreDenial(response.code);
+    // Combine the transport's explicit disposition with the denial table using
+    // the most conservative outcome: AMBIGUOUS > HELD > TERMINAL >
+    // CLEAN_RETRYABLE. An uncertain outcome is never downgraded to a blind
+    // retry, and a governance hold (HELD) is never flattened to TERMINAL.
+    const disposition = combineDisposition(response.disposition, mapped.disposition);
     return boundedFailure({
       code: mapped.code,
-      disposition: mapped.disposition,
+      disposition,
       cause: mapped.cause,
       correlationId,
       requestId,

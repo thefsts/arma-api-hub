@@ -4,25 +4,43 @@
 // function of (job, handler) so it can be driven deterministically in tests.
 
 import type { Job, Queue } from './queue.js';
-import { canAutoRetry, computeBackoff, type FailureClass } from './retry.js';
+import {
+  canAutoRetry,
+  computeBackoff,
+  isGovernanceHold,
+  requiresReconciliation,
+  type FailureClass,
+} from './retry.js';
 
 export interface JobOutcome {
   readonly ok: boolean;
   readonly failureClass?: FailureClass;
   readonly reason?: string;
+  /** The verified receipt id when the governed dispatch confirmed one. */
+  readonly receiptId?: string;
 }
 
 export type JobHandler<T> = (job: Job<T>) => Promise<JobOutcome>;
 
 export interface ProcessResult {
-  readonly status: 'ACKED' | 'RETRIED' | 'DEAD_LETTERED';
+  readonly status: 'ACKED' | 'RETRIED' | 'DEAD_LETTERED' | 'HELD' | 'HELD_FOR_REVIEW';
   readonly nextAvailableAt?: number;
+  /** The verified receipt id when the job was ACKED with a confirmed receipt. */
+  readonly receiptId?: string;
 }
 
 /**
- * Process a single reserved job. On a clean retryable failure the job is
- * re-enqueued with backoff; on terminal/ambiguous failure or exhausted
- * attempts it is dead-lettered.
+ * Process a single reserved job. The outcome is classified, never collapsed
+ * into retry/terminal:
+ *
+ *   * ok                     → ACKED.
+ *   * CLEAN_RETRYABLE        → RETRIED with backoff (consumes the retry budget);
+ *                              DEAD_LETTERED once the budget is exhausted.
+ *   * HELD                   → HELD: preserved, no retry budget consumed, no
+ *                              ordering information lost, resumable via release.
+ *   * AMBIGUOUS              → HELD_FOR_REVIEW: quarantined for reconciliation;
+ *                              never blindly retried, never silently discarded.
+ *   * TERMINAL               → DEAD_LETTERED.
  */
 export async function processJob<T>(
   queue: Queue<T>,
@@ -34,19 +52,46 @@ export async function processJob<T>(
 
   if (outcome.ok) {
     await queue.ack(job.jobId);
-    return { status: 'ACKED' };
+    return {
+      status: 'ACKED',
+      ...(outcome.receiptId !== undefined ? { receiptId: outcome.receiptId } : {}),
+    };
   }
 
   const failureClass = outcome.failureClass ?? 'TERMINAL';
+
+  // Governance hold: preserve the work. It does NOT consume the retry budget,
+  // keeps its job identity and ordering, and can resume after release.
+  if (isGovernanceHold(failureClass)) {
+    await queue.hold(job, outcome.reason ?? 'HELD');
+    return { status: 'HELD' };
+  }
+
+  // Ambiguous delivery: a remote side may have accepted. Never retried blindly
+  // and never silently dead-lettered — quarantine for reconciliation/review.
+  if (requiresReconciliation(failureClass)) {
+    await queue.holdForReconciliation(job, outcome.reason ?? 'AMBIGUOUS');
+    return { status: 'HELD_FOR_REVIEW' };
+  }
+
   const backoff = computeBackoff(job.attempt);
 
   if (canAutoRetry(failureClass) && backoff.allowed) {
     const nextAvailableAt = now + (backoff.delayMs ?? 0);
-    await queue.enqueue({
+    const retried: Job<T> = {
       ...job,
       attempt: backoff.nextAttempt ?? job.attempt + 1,
       availableAt: nextAvailableAt,
-    });
+    };
+    // Prefer the dedicated, lease-fenced retry transition when the queue
+    // supports it; fall back to re-enqueueing the job with the advanced
+    // attempt (the durable queue treats a strictly-greater attempt on the same
+    // identity as the retry transition, never as a replay).
+    if (typeof queue.reschedule === 'function') {
+      await queue.reschedule(retried);
+    } else {
+      await queue.enqueue(retried);
+    }
     return { status: 'RETRIED', nextAvailableAt };
   }
 
