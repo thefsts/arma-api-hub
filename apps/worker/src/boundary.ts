@@ -38,6 +38,7 @@
 // Evidence class: the loader and factories are pure/in-process; the HTTP calls
 // are the configured runtime boundary (no live E2E is activated by this file).
 
+import { randomUUID } from 'node:crypto';
 import { isDevelopmentBoundaryEnabled, type ApiHubConfig } from '@arma/config';
 import type { ApiError } from '@arma/contracts';
 import type {
@@ -286,7 +287,9 @@ export function createDevelopmentBoundary(deps: DevelopmentBoundaryDeps): Govern
           'content-type': 'application/json',
           authorization: `Bearer ${deps.internalAuthToken}`,
         },
-        body: JSON.stringify({ ...request, now }),
+        // Replay protection: every gate call carries a single-use nonce. The
+        // gate records it and rejects a replay inside the validity window.
+        body: JSON.stringify({ ...request, now, nonce: randomUUID() }),
       },
       deps.timeoutMs,
     );
@@ -450,9 +453,11 @@ export function loadGovernedBoundary(config: ApiHubConfig): GovernedBoundary | n
     'API_HUB_DEV_ROUTING_GATE_URL',
   );
   const coreEndpoint = requireUrl(config.API_HUB_DEV_CORE_ENDPOINT, 'API_HUB_DEV_CORE_ENDPOINT');
-  const internalAuthToken = requireValue(
-    config.API_HUB_DEV_INTERNAL_AUTH_TOKEN,
-    'API_HUB_DEV_INTERNAL_AUTH_TOKEN',
+  // LEAST PRIVILEGE: the routing gate has its OWN bearer token. There is no
+  // shared token and no fallback — a queue credential can never open the gate.
+  const routingGateAuthToken = requireValue(
+    config.API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN,
+    'API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN',
   );
   const serviceIdentity = requireValue(
     config.API_HUB_DEV_CORE_SERVICE_IDENTITY,
@@ -473,7 +478,7 @@ export function loadGovernedBoundary(config: ApiHubConfig): GovernedBoundary | n
   return createDevelopmentBoundary({
     routingGateUrl,
     coreEndpoint,
-    internalAuthToken,
+    internalAuthToken: routingGateAuthToken,
     serviceIdentity,
     credentialReference,
     credentialKeyId,
@@ -491,6 +496,14 @@ export interface HttpQueueDeps {
   readonly queueUrl: string;
   readonly internalAuthToken: string;
   readonly timeoutMs: number;
+  /** Lease owner identity presented on reserve (worker instance identity). */
+  readonly leaseOwner?: string;
+  /** Reservation lease duration in ms (bounded server-side). */
+  readonly leaseMs?: number;
+  /** Optional tenant partition for reserve/release/size. */
+  readonly tenantId?: string;
+  /** Optional environment partition for reserve/release/size. */
+  readonly environment?: string;
   /** Injectable fetch for tests; defaults to the runtime global fetch. */
   readonly fetchImpl?: typeof fetch;
 }
@@ -532,12 +545,25 @@ export class HttpDurableQueue<T = unknown> implements Queue<T> {
     return await response.json();
   }
 
+  /** The tenant/environment partition this worker is bound to (if any). */
+  private partition(): { tenantId?: string; environment?: string } {
+    const out: { tenantId?: string; environment?: string } = {};
+    if (this.deps.tenantId !== undefined) out.tenantId = this.deps.tenantId;
+    if (this.deps.environment !== undefined) out.environment = this.deps.environment;
+    return out;
+  }
+
   async enqueue(job: Job<T>): Promise<void> {
-    await this.call('/jobs', job);
+    await this.call('/jobs', { ...job, ...this.partition() });
   }
 
   async reserve(now: number): Promise<Job<T> | null> {
-    const result = await this.call('/reserve', { now });
+    const result = await this.call('/reserve', {
+      now,
+      ...(this.deps.leaseOwner !== undefined ? { leaseOwner: this.deps.leaseOwner } : {}),
+      ...(this.deps.leaseMs !== undefined ? { leaseMs: this.deps.leaseMs } : {}),
+      ...this.partition(),
+    });
     if (typeof result !== 'object' || result === null) return null;
     const record = result as Record<string, unknown>;
     return record['job'] === undefined || record['job'] === null ? null : (record['job'] as Job<T>);
@@ -548,26 +574,26 @@ export class HttpDurableQueue<T = unknown> implements Queue<T> {
   }
 
   async deadLetter(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/dead-letter', { job, reason });
+    await this.call('/dead-letter', { jobId: job.jobId, reason });
   }
 
   async hold(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/hold', { job, reason });
+    await this.call('/hold', { jobId: job.jobId, reason });
   }
 
   async holdForReconciliation(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/reconcile', { job, reason });
+    await this.call('/reconcile', { jobId: job.jobId, reason });
   }
 
   async release(now: number): Promise<number> {
-    const result = await this.call('/release', { now });
+    const result = await this.call('/release', { now, ...this.partition() });
     if (typeof result !== 'object' || result === null) return 0;
     const record = result as Record<string, unknown>;
     return typeof record['released'] === 'number' ? (record['released'] as number) : 0;
   }
 
   async size(): Promise<number> {
-    const result = await this.call('/size', {});
+    const result = await this.call('/size', { ...this.partition() });
     if (typeof result !== 'object' || result === null) return 0;
     const record = result as Record<string, unknown>;
     return typeof record['size'] === 'number' ? (record['size'] as number) : 0;
@@ -590,13 +616,25 @@ export function loadGovernedQueue(config: ApiHubConfig): Queue<GovernedDispatchJ
     );
   }
   const queueUrl = requireUrl(config.API_HUB_DEV_QUEUE_URL, 'API_HUB_DEV_QUEUE_URL');
-  const internalAuthToken = requireValue(
-    config.API_HUB_DEV_INTERNAL_AUTH_TOKEN,
-    'API_HUB_DEV_INTERNAL_AUTH_TOKEN',
+  // LEAST PRIVILEGE: the durable queue has its OWN bearer token. There is no
+  // shared token and no fallback — a gate credential can never mutate the queue.
+  const queueAuthToken = requireValue(
+    config.API_HUB_DEV_QUEUE_AUTH_TOKEN,
+    'API_HUB_DEV_QUEUE_AUTH_TOKEN',
   );
   return new HttpDurableQueue<GovernedDispatchJobPayload>({
     queueUrl,
-    internalAuthToken,
+    internalAuthToken: queueAuthToken,
     timeoutMs: config.API_HUB_DEV_REQUEST_TIMEOUT_MS,
+    leaseMs: config.API_HUB_DEV_QUEUE_LEASE_MS,
+    ...(config.API_HUB_DEV_QUEUE_LEASE_OWNER !== undefined
+      ? { leaseOwner: config.API_HUB_DEV_QUEUE_LEASE_OWNER }
+      : {}),
+    ...(config.API_HUB_DEV_QUEUE_TENANT_ID !== undefined
+      ? { tenantId: config.API_HUB_DEV_QUEUE_TENANT_ID }
+      : {}),
+    ...(config.API_HUB_DEV_QUEUE_ENVIRONMENT !== undefined
+      ? { environment: config.API_HUB_DEV_QUEUE_ENVIRONMENT }
+      : {}),
   });
 }

@@ -16,8 +16,8 @@ the runtime environment (or the platform secret store) and is referenced by
 
 ## Objective
 
-Prove, against the real DEVELOPMENT deployments and a synthetic tenant, that the
-complete governed path works end to end:
+Prove, against the real DEVELOPMENT deployments and a dedicated synthetic
+tenant, that the complete governed path works end to end:
 
 ```
 durable queue
@@ -32,18 +32,34 @@ durable queue
 The test proves transport and governance behavior only. The Hub transports and
 the Core decides; a transport outcome is never a compliance verdict.
 
-## Guardrails
+## Environment rules (non-negotiable)
 
-The test runs only in the DEVELOPMENT environment (`API_HUB_ENV=development`).
-It uses only synthetic identifiers. It does not contact a real vendor, does not
-use customer data, and does not write to any production system. The
-DEVELOPMENT boundary is disabled by default and must be enabled explicitly for
-the duration of the test; it fails closed when any required configuration is
-missing and refuses to start if the enable flag is set outside DEVELOPMENT.
+The test runs **only** in the DEVELOPMENT environment. Every one of the
+following is mandatory and a violation stops the test immediately:
 
-No production endpoint is used as a fallback. If a required DEVELOPMENT
-endpoint is not supplied, the worker fails closed at startup rather than
-guessing a destination.
+- **DEVELOPMENT environment only.** `API_HUB_ENV=development` and the Hub
+  Convex deployment is the existing development deployment
+  (`merry-mockingbird-631`). No production deployment is ever targeted.
+- **Dedicated synthetic tenant.** A tenant created solely for this test
+  (`SYNTH-TENANT-E2E-01`). No real tenant, no shared tenant, no customer data.
+- **DEVELOPMENT onboarding record.** The onboarding row used by the test must
+  carry `environment = DEVELOPMENT`. A `PRODUCTION` onboarding record must
+  **never** be used in a development deployment, even if one exists. If no
+  `DEVELOPMENT` onboarding record exists, the operator creates one; the test
+  does not proceed against a `PRODUCTION` row.
+- **DEVELOPMENT credentials only.** The synthetic credential version is bound
+  to the synthetic service identity in the development deployment and is
+  revoked at the end of the window. No production credential is referenced.
+- **DEVELOPMENT Core endpoint only.** The Compliance Core DEVELOPMENT boundary
+  URL. No production Core endpoint, and no production fallback if the
+  development endpoint is missing.
+- **No real vendor contact.** The synthetic vendor record is never mapped to a
+  real vendor endpoint. No outbound call leaves the synthetic boundary.
+- **No customer data.** Every identifier in the request is synthetic.
+- **Fail closed.** The DEVELOPMENT boundary is disabled by default and must be
+  enabled explicitly for the duration of the test. If any required
+  configuration is missing, the worker fails closed at startup rather than
+  guessing a destination. There is no production fallback.
 
 ## Existing deployments
 
@@ -71,10 +87,14 @@ can run. They are owned by the Core team and are not provisioned by this plan.
 | Core credential material | The signing secret for the DEVELOPMENT credential | Owner, into the secret store only |
 | Core contract version | Must be `1.0.0` (the Hub's supported contract version) | Core contract registry |
 
-The Hub-side routing gate and durable queue are Hub-internal endpoints that the
-owner exposes for the test. They are authenticated with a shared bearer token
-that the owner generates and places in the runtime environment; the token is
-never committed and never pasted into chat.
+The Hub-internal routing gate and durable queue are Hub-owned HTTP endpoints
+exposed by the owner for the test. Each has its **own** bearer token. The two
+tokens are distinct and are never shared: a queue token is rejected by the
+routing gate and a routing-gate token is rejected by the queue. This is
+least-privilege separation — one compromised credential does not grant
+authority over the other boundary. The owner generates both tokens and places
+them in the runtime environment; they are never committed and never pasted into
+chat.
 
 ## Required configuration (variable names only)
 
@@ -82,13 +102,20 @@ All variables below are read from the runtime environment. Values are never
 written into the repository. Secret values are supplied by the owner directly
 into the environment or secret store.
 
+### Worker (client) configuration
+
 | Variable | Purpose | Secret |
 | --- | --- | --- |
 | `API_HUB_ENV` | Must be `development` for the boundary to enable | no |
 | `API_HUB_DEV_BOUNDARY_ENABLED` | Explicit DEVELOPMENT-only enable flag (default `false`) | no |
 | `API_HUB_DEV_ROUTING_GATE_URL` | Base URL of the authenticated Hub-internal routing gate | no |
 | `API_HUB_DEV_QUEUE_URL` | Base URL of the authenticated durable queue endpoint | no |
-| `API_HUB_DEV_INTERNAL_AUTH_TOKEN` | Shared bearer token for the Hub-internal gate and queue | **yes** |
+| `API_HUB_DEV_QUEUE_AUTH_TOKEN` | Bearer token for the durable queue boundary only | **yes** |
+| `API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN` | Bearer token for the routing gate boundary only | **yes** |
+| `API_HUB_DEV_QUEUE_LEASE_OWNER` | Lease owner identity the worker reserves under | no |
+| `API_HUB_DEV_QUEUE_LEASE_MS` | Reservation lease duration in ms (default `60000`) | no |
+| `API_HUB_DEV_QUEUE_TENANT_ID` | Synthetic tenant partition for queue operations | no |
+| `API_HUB_DEV_QUEUE_ENVIRONMENT` | Must be `DEVELOPMENT` | no |
 | `API_HUB_DEV_CORE_ENDPOINT` | Base URL of the Compliance Core DEVELOPMENT boundary | no |
 | `API_HUB_DEV_CORE_SERVICE_IDENTITY` | Service identity presented to the Core | no |
 | `API_HUB_DEV_CREDENTIAL_REFERENCE` | Credential reference bound by the synthetic onboarding | no |
@@ -97,9 +124,27 @@ into the environment or secret store.
 | `API_HUB_DEV_CREDENTIAL_SECRET` | Signing secret for the DEVELOPMENT credential | **yes** |
 | `API_HUB_DEV_REQUEST_TIMEOUT_MS` | Per-request timeout for boundary HTTP calls (default `5000`) | no |
 
-The two secret variables (`API_HUB_DEV_INTERNAL_AUTH_TOKEN` and
-`API_HUB_DEV_CREDENTIAL_SECRET`) must be provisioned into the runtime secret
+### Convex (server) configuration
+
+The Hub Convex development deployment must be configured with the server-side
+counterparts of the boundary credentials. These are deployment environment
+variables on `merry-mockingbird-631`, never committed:
+
+| Variable | Purpose | Secret |
+| --- | --- | --- |
+| `ARMA_QUEUE_AUTH_TOKEN` | Bearer token accepted by `/queue/*` routes | **yes** |
+| `ARMA_ROUTING_GATE_AUTH_TOKEN` | Bearer token accepted by `/internal/routing-gate/route` | **yes** |
+| `ARMA_QUEUE_ACTOR` | Audit actor recorded for queue transitions (default `service:api-hub-worker`) | no |
+| `ARMA_ENVIRONMENT` | Must be `DEVELOPMENT`; the routing gate rejects mismatched requests | no |
+| `ARMA_ROUTING_GATE_SERVICE_ID` | Service identity the routing gate delegates as (must have a durable `SERVICE` authorization binding) | no |
+
+The three secret variables (`API_HUB_DEV_QUEUE_AUTH_TOKEN`,
+`API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN`, and `API_HUB_DEV_CREDENTIAL_SECRET`) plus
+their server-side counterparts (`ARMA_QUEUE_AUTH_TOKEN`,
+`ARMA_ROUTING_GATE_AUTH_TOKEN`) must be provisioned into the runtime secret
 store by the owner. They must never be committed, logged, or pasted into chat.
+The client token and its server counterpart must be set to the same value; the
+queue token and the routing-gate token must be **different** values.
 
 ## Required credential provisioning
 
@@ -122,9 +167,9 @@ real tenant, product, vendor, or customer.
 
 | Entity | Synthetic value | Notes |
 | --- | --- | --- |
-| Tenant | `SYNTH-TENANT-E2E-01` | New synthetic tenant, DEVELOPMENT only |
+| Tenant | `SYNTH-TENANT-E2E-01` | Dedicated synthetic tenant, DEVELOPMENT only |
 | Product | `arma-system-360` | Existing pilot product identity |
-| Environment | `PRODUCTION` onboarding row scoped to the dev deployment | Or a dedicated `DEVELOPMENT` onboarding row; the binding is exact |
+| Environment | `DEVELOPMENT` | The onboarding row is scoped to `DEVELOPMENT`; a `PRODUCTION` row is never used |
 | Hub routing identity | `arma-system-360` | Service identity the product calls as |
 | Allowed scope | `compliance.read` | Maps to Core `runtime:read` |
 | Allowed operation | `compliance.applicability.read` | Governed read action |
@@ -132,24 +177,34 @@ real tenant, product, vendor, or customer.
 | Connector | `conn-synth-e2e-01` | Synthetic connector subscription |
 | Vendor | `vnd-synth-e2e-01` | Synthetic vendor record, DEVELOPMENT only |
 
-The synthetic onboarding is registered in `PROPOSED` state and walked through
+The synthetic onboarding is registered in `PROPOSED` state with
+`environment = DEVELOPMENT` and walked through
 `REVIEWED -> APPROVED -> PROVISIONED -> VERIFIED -> ACTIVE` using the existing
-onboarding lifecycle mutations. No real product is onboarded.
+onboarding lifecycle mutations. No real product is onboarded. If a `PRODUCTION`
+onboarding record already exists for the product, it is left untouched and is
+never referenced by the test.
 
 ## Durable queue requirements
 
 When the DEVELOPMENT boundary is enabled, the worker requires the durable HTTP
 queue endpoint (`API_HUB_DEV_QUEUE_URL`). The in-memory queue is never treated
 as durable infrastructure and is not used for the live test. The durable queue
-must:
+is served by the Hub Convex deployment (`convex/http.ts` -> `convex/jobQueue.ts`
+over the `jobQueue` table) and must:
 
 - persist job identity, idempotency key, correlation ID, causation ID, request
   ID, cost-event ID, retry state, held state, and reconciliation state across a
   worker restart;
 - support the operations the worker uses: enqueue, reserve, ack, dead-letter,
   hold, hold-for-reconciliation, release, and size;
-- authenticate every call with the shared bearer token
-  (`API_HUB_DEV_INTERNAL_AUTH_TOKEN`);
+- authenticate every call with the queue bearer token
+  (`API_HUB_DEV_QUEUE_AUTH_TOKEN` / `ARMA_QUEUE_AUTH_TOKEN`);
+- isolate work by tenant and environment partition (`SYNTH-TENANT-E2E-01` /
+  `DEVELOPMENT`);
+- reserve atomically with a lease, reclaim expired leases after a worker crash,
+  and bound lease recovery so a poison job is dead-lettered rather than looped;
+- be idempotent on enqueue (a duplicate `jobId` with the same type and partition
+  returns the existing job; a conflicting payload is rejected);
 - preserve held work (a governance block never discards a job and never consumes
   its retry budget) and quarantine ambiguous work (never auto-replayed).
 
@@ -159,16 +214,22 @@ must:
 the single bounded test window. Confirm no other deployment or production
 activation is in scope. Record the start time and the exact commit under test.
 
-**Step 2 — Provision configuration out-of-band.** The owner places the two
-secret values and the endpoint URLs into the runtime environment or secret
-store. Confirm every required variable name from the table above is present.
-Do not enable the boundary yet.
+**Step 2 — Provision configuration out-of-band.** The owner places the secret
+values and the endpoint URLs into the runtime environment or secret store.
+Confirm every required variable name from the tables above is present, that the
+queue token and routing-gate token are distinct, and that `ARMA_ENVIRONMENT` and
+`API_HUB_DEV_QUEUE_ENVIRONMENT` are `DEVELOPMENT`. Do not enable the boundary
+yet.
 
 **Step 3 — Seed synthetic control-plane records.** In the Hub Convex
 development deployment, register the synthetic vendor and connector
-subscription, register the synthetic onboarding, and walk it to `ACTIVE`.
-Create and activate the synthetic credential version for the synthetic service
-identity. Confirm no kill switch, vendor shutdown, or spend limit is engaged.
+subscription, register the synthetic onboarding **with
+`environment = DEVELOPMENT`**, and walk it to `ACTIVE`. Create and activate the
+synthetic credential version for the synthetic service identity. Seed the
+routing gate's durable `SERVICE` authorization binding for
+`ARMA_ROUTING_GATE_SERVICE_ID` with the synthetic tenant's environment
+(`DEVELOPMENT`) and the Hub routing identity. Confirm no kill switch, vendor
+shutdown, or spend limit is engaged.
 
 **Step 4 — Enable the DEVELOPMENT boundary.** Set
 `API_HUB_DEV_BOUNDARY_ENABLED=true` with `API_HUB_ENV=development` and start the
@@ -177,7 +238,7 @@ is `durable-http` (not `in-memory-dev-only`). If startup fails closed with
 `CONFIG_MISSING` or `CONFIG_INVALID`, stop: a required variable is missing or
 misconfigured.
 
-**Step 5 — Dispatch one synthetic job.** Enqueue a single governed-dispatch job
+**Step 5 — Run the positive dispatch.** Enqueue a single governed-dispatch job
 carrying the synthetic request and signed envelope. Observe the worker reserve
 the job, consult the authenticated routing gate, resolve the credential
 reference, and forward to the Core DEVELOPMENT boundary exactly once.
@@ -187,28 +248,45 @@ that the Core boundary returned a transport success. Confirm the forwarded
 envelope preserved the request ID, correlation ID, and idempotency key. Confirm
 no second dispatch occurred.
 
-**Step 7 — Verify a governance hold.** Engage the connector kill switch for the
-synthetic connector, enqueue a second synthetic job, and confirm the job is
-HELD (not dead-lettered, retry budget unchanged, never forwarded). Release the
-kill switch and confirm the job resumes and dispatches once. This proves the
-temporary control preserves accepted work.
+**Step 7 — Run the negative and control cases.** Execute each case in the
+coverage matrix below, recording the observed disposition and evidence for each.
+Each case is independent; reset control state between cases.
 
 **Step 8 — Verify permanent revocation cannot be bypassed.** Revoke the
-synthetic credential, enqueue a third synthetic job, and confirm it is
-dead-lettered as `CREDENTIAL_REVOKED` and never forwarded. Confirm a governance
-release does not resurrect it.
+synthetic credential, enqueue a synthetic job, and confirm it is dead-lettered
+as `CREDENTIAL_REVOKED` and never forwarded. Confirm a governance release does
+not resurrect it.
 
-**Step 9 — Verify ambiguous delivery is not replayed.** Only if a safe synthetic
-fault-injection path exists on the Core DEVELOPMENT boundary, induce a timeout
-after send and confirm the job is quarantined for reconciliation and never
-automatically replayed. If no such path exists, mark this case as not exercised
-and record why.
+**Step 9 — Disable and clean up.** Set `API_HUB_DEV_BOUNDARY_ENABLED=false` and
+restart the worker so the boundary returns to its disabled default. Revoke the
+synthetic credential and remove the synthetic credential secret from the runtime
+environment. Leave the synthetic control-plane records in place for audit, or
+mark the synthetic onboarding `REVOKED` if the owner prefers.
 
-**Step 10 — Disable and clean up.** Set `API_HUB_DEV_BOUNDARY_ENABLED=false` and
-restart the worker so the boundary returns to its disabled default. Remove the
-synthetic credential secret from the runtime environment. Leave the synthetic
-control-plane records in place for audit, or mark the synthetic onboarding
-`REVOKED` if the owner prefers.
+## Live coverage matrix
+
+Every case below must be exercised once against the real DEVELOPMENT
+deployments (or explicitly recorded as not exercised with the reason). A case
+that fails to fail closed, duplicates a dispatch, or forwards after revocation
+is a blocking defect and stops the test.
+
+| # | Case | Expected governed behavior |
+| --- | --- | --- |
+| 1 | Positive dispatch | Job reserved, routed, forwarded exactly once, acknowledged; correlation preserved |
+| 2 | Unauthorized dispatch | Request with no/invalid service authorization is denied at the routing gate (`GATE_UNAUTHORIZED`), never forwarded |
+| 3 | Tenant mismatch | Request whose tenant does not match the onboarding/partition is denied (`TENANT_MISMATCH`), never forwarded |
+| 4 | Environment mismatch | Request whose environment is not `DEVELOPMENT` (or does not match `ARMA_ENVIRONMENT`) is denied (`ENVIRONMENT_MISMATCH`), never forwarded |
+| 5 | Kill-switch hold and release | Engaging the connector kill switch yields `HELD` (retry budget unchanged, never forwarded); releasing the switch resumes and dispatches once |
+| 6 | Vendor shutdown | Shutdown of the synthetic vendor yields `HELD`, never forwarded; release after the vendor is restored dispatches once |
+| 7 | Spend-limit hold | A spend limit in `BLOCK`/`THROTTLE` yields `HELD`, never forwarded; lifting the limit resumes |
+| 8 | Credential revocation | Revoked credential yields `DEAD_LETTERED` (`CREDENTIAL_REVOKED`), never forwarded, and is not resurrected by release |
+| 9 | Worker restart | A job reserved by a worker that stops mid-flight is reclaimed after lease expiry (`leaseRecoveries` increments) and dispatched once by the restarted worker |
+| 10 | Duplicate delivery | Re-enqueuing the same `jobId` is idempotent and does not create a second dispatch; a conflicting payload is rejected |
+| 11 | Safe retry | A retryable transport failure retries within the bounded `maxAttempts` budget and succeeds once, without exceeding the bound |
+| 12 | Ambiguous delivery | A timeout after send quarantines the job for reconciliation (`QUARANTINED`) and never auto-replays it (mark not exercised if no fault-injection path exists) |
+| 13 | Cost-event deduplication | A repeated cost event with the same cost-event ID is deduplicated and not double-counted |
+| 14 | Correlation preservation | Request ID, correlation ID, causation ID, and idempotency key are preserved end to end across queue, gate, and Core transport |
+| 15 | Rollback | Disabling the boundary and engaging the control-plane kill switch stops outbound dispatch immediately, preserves held work, and leaves no production system touched |
 
 ## Evidence collection
 
@@ -237,24 +315,31 @@ touched by any rollback step.
 
 ## Exit criteria
 
-The test is complete when the positive dispatch, the governance hold and resume,
-and the permanent revocation cases have each been observed once against the real
-DEVELOPMENT deployments, with evidence recorded and with the boundary returned
-to its disabled default. Any failure to fail closed, any duplicate dispatch, and
-any forward after revocation is a blocking defect and stops the test.
+The test is complete when every case in the live coverage matrix has been
+observed once against the real DEVELOPMENT deployments (or explicitly recorded
+as not exercised with the reason), with evidence recorded and with the boundary
+returned to its disabled default. Any failure to fail closed, any duplicate
+dispatch, and any forward after revocation is a blocking defect and stops the
+test.
 
 ## Out of scope
 
 This plan does not merge or deploy any branch, does not activate any production
-path, does not contact any real vendor, does not use customer data, and does not
-request that the owner paste any secret into chat.
+path, does not use a `PRODUCTION` onboarding record, does not contact any real
+vendor, does not use customer data, and does not request that the owner paste
+any secret into chat.
 
 ## Owner configuration actions required before execution
 
 The owner must, out-of-band: supply the Compliance Core DEVELOPMENT endpoint URL
 and the Core service identity; provision the Core credential reference and its
 secret material into the runtime secret store; expose the authenticated
-Hub-internal routing gate and durable queue endpoints and generate the shared
-bearer token; place the two secret values and the endpoint URLs into the runtime
-environment; and authorize the bounded test window. Until all of these are in
-place, the boundary remains disabled and the worker idles.
+Hub-internal routing gate and durable queue endpoints; generate **two distinct**
+bearer tokens (one for the queue, one for the routing gate) and place each
+token's server counterpart into the Convex deployment environment; provision the
+routing gate's durable `SERVICE` authorization binding and the
+`ARMA_ENVIRONMENT` / `ARMA_ROUTING_GATE_SERVICE_ID` values; create the
+`DEVELOPMENT` synthetic onboarding and credential; place the secret values and
+endpoint URLs into the runtime environment; and authorize the bounded test
+window. Until all of these are in place, the boundary remains disabled and the
+worker idles.

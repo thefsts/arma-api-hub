@@ -57,8 +57,27 @@ export const configSchema = z.object({
   API_HUB_DEV_ROUTING_GATE_URL: z.string().optional(),
   /** Authenticated Hub-internal durable queue endpoint. */
   API_HUB_DEV_QUEUE_URL: z.string().optional(),
-  /** Shared bearer token for the Hub-internal gate/queue endpoints (secret). */
-  API_HUB_DEV_INTERNAL_AUTH_TOKEN: z.string().optional(),
+  /**
+   * Bearer token for the Hub-internal DURABLE QUEUE endpoints only (secret).
+   * LEAST PRIVILEGE: this is NOT the routing-gate token. A compromised queue
+   * token cannot call the routing gate, and it grants no administrative
+   * authority anywhere else in the Hub.
+   */
+  API_HUB_DEV_QUEUE_AUTH_TOKEN: z.string().optional(),
+  /**
+   * Bearer token for the Hub-internal ROUTING GATE endpoint only (secret).
+   * LEAST PRIVILEGE: this is NOT the queue token. A compromised gate token
+   * cannot mutate queue state, and it grants no administrative authority.
+   */
+  API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN: z.string().optional(),
+  /** Worker instance identity presented as the reservation lease owner. */
+  API_HUB_DEV_QUEUE_LEASE_OWNER: z.string().optional(),
+  /** Reservation lease duration in milliseconds (bounded server-side). */
+  API_HUB_DEV_QUEUE_LEASE_MS: z.coerce.number().int().positive().default(60000),
+  /** Tenant partition the worker reserves from (DEVELOPMENT synthetic tenant). */
+  API_HUB_DEV_QUEUE_TENANT_ID: z.string().optional(),
+  /** Environment partition the worker reserves from (must be DEVELOPMENT). */
+  API_HUB_DEV_QUEUE_ENVIRONMENT: z.string().optional(),
   /** Compliance Core DEVELOPMENT boundary endpoint (no production fallback). */
   API_HUB_DEV_CORE_ENDPOINT: z.string().optional(),
   /** Service identity the Hub presents to the Compliance Core boundary. */

@@ -286,6 +286,68 @@ export async function resolveConnectorServiceId(
 }
 
 /**
+ * Enforce DELEGATED service authority for a Hub-internal boundary that has no
+ * end-user identity (for example the bearer-authenticated routing gate in
+ * `convex/http.ts`, which calls the routing authority on behalf of the worker).
+ *
+ * This is deliberately narrower than `requireAuthorizationContext`:
+ *   * the caller is identified by a durable SERVICE principal id (never a
+ *     caller-supplied claim), resolved from `principalAuthorizations`;
+ *   * the principal MUST be `principalType === 'SERVICE'` and MUST NOT hold a
+ *     global grant (a service can never be a cross-scope administrator);
+ *   * the principal must explicitly list the target service in `serviceIds`
+ *     (delegated routing authority) AND the requested environment in
+ *     `environments` (environment binding);
+ *   * nothing else is granted — this function returns no capability beyond the
+ *     single (service, environment) pair it just validated.
+ *
+ * Missing, unknown, suspended or revoked bindings fail closed.
+ */
+export async function requireServiceDelegation(
+  ctx: QueryCtx | MutationCtx,
+  boundaryServiceId: string,
+  targetServiceId: string,
+  environment: string,
+): Promise<AuthorizationContext> {
+  if (boundaryServiceId.trim().length === 0) {
+    fail('UNAUTHENTICATED', 'A boundary service identity is required.');
+  }
+  if (targetServiceId.trim().length === 0) {
+    fail('VALIDATION_FAILED', 'targetServiceId is required.');
+  }
+  if (environment.trim().length === 0) {
+    fail('VALIDATION_FAILED', 'environment is required.');
+  }
+  const context = await resolveAuthorizationContext(ctx, boundaryServiceId);
+  if (context === null) {
+    fail('FORBIDDEN', 'No active authorization binding exists for the boundary service.', {
+      boundaryServiceId,
+    });
+  }
+  if (context.principalType !== 'SERVICE') {
+    fail('FORBIDDEN', 'The boundary identity must be a SERVICE principal.', {
+      boundaryServiceId,
+    });
+  }
+  if (context.global) {
+    fail('FORBIDDEN', 'A service principal may never hold a global grant.', {
+      boundaryServiceId,
+    });
+  }
+  if (!context.serviceIds.has(targetServiceId)) {
+    fail('FORBIDDEN', 'The boundary service is not delegated routing authority for this service.', {
+      targetServiceId,
+    });
+  }
+  if (!context.environments.has(environment)) {
+    fail('FORBIDDEN', 'The boundary service is not authorized for this environment.', {
+      environment,
+    });
+  }
+  return context;
+}
+
+/**
  * Enforce that the caller is authorized for the service that owns a connector.
  * A connector that is not bound to any known service fails closed.
  */

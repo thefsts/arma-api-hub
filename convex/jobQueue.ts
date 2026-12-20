@@ -1,0 +1,634 @@
+// ARMA API Hub — durable governed job queue (Phase 8).
+//
+// This is the PERSISTENT server side of the worker's `HttpDurableQueue` client.
+// The queue lives in the existing API Hub Convex deployment (`jobQueue` table);
+// no Redis, no second database, no second Convex project, no paid broker.
+//
+// Durability and correctness properties:
+//   * DURABLE PERSISTENCE — every job is a Convex document; nothing is held in
+//     worker memory. A worker restart loses nothing.
+//   * ATOMIC RESERVATION — Convex mutations are serializable. `reserve` reads
+//     and patches the chosen job inside one transaction, so two workers can
+//     never claim the same job.
+//   * RESERVATION LEASES — a reserved job carries `leaseOwner` and
+//     `leaseExpiresAt`. A crashed worker's lease expires and the job is
+//     reclaimed (bounded by `leaseRecoveries` so a poison job cannot loop).
+//   * CONCURRENCY PROTECTION — a job in IN_FLIGHT with a live lease is never
+//     handed to a second worker.
+//   * TENANT / ENVIRONMENT ISOLATION — every job is partitioned by
+//     `tenantId` + `environment`; `reserve`, `release` and `size` can be
+//     scoped to one partition and never cross it.
+//   * IDEMPOTENCY / REPLAY PROTECTION — `enqueue` is keyed by `jobId`; a
+//     replay returns the existing row (never a duplicate, never a reset).
+//   * HELD-JOB PERSISTENCE — a governance hold is a durable HELD status that
+//     preserves the job and does NOT consume its retry budget.
+//   * RECONCILIATION QUARANTINE — an ambiguous delivery is QUARANTINED and is
+//     never released by `release`.
+//   * BOUNDED RETRIES — `attempt`/`maxAttempts` bound retries; exhausted jobs
+//     are DEAD_LETTERED.
+//   * AUTHENTICATED RELEASE — release is an internal mutation reachable only
+//     through the authenticated HTTP boundary (see `convex/http.ts`).
+//   * AUDIT EVENTS — every transition writes a redaction-safe audit event.
+//
+// Every function here is INTERNAL. The only external surface is the
+// bearer-authenticated HTTP boundary in `convex/http.ts`.
+
+import { v } from 'convex/values';
+import { internalMutation, internalQuery } from './_generated/server';
+import type { MutationCtx, QueryCtx } from './_generated/server';
+import { fail } from './lib/errors';
+import { writeAuditEvent } from './lib/audit';
+import { jobQueueDoc } from './lib/returns';
+import { jobQueueStatusValidator } from './lib/validators';
+
+export type JobQueueStatus =
+  'READY' | 'IN_FLIGHT' | 'HELD' | 'QUARANTINED' | 'ACKED' | 'DEAD_LETTERED';
+
+/** Bounded JSON payload size (bytes). A governed job payload is small. */
+export const MAX_PAYLOAD_BYTES = 65_536;
+/** Upper bound on rows touched by one reserve/release sweep. */
+export const MAX_SWEEP = 200;
+
+/** The job envelope returned to the worker (payload stays JSON-encoded). */
+const jobEnvelope = v.object({
+  jobId: v.string(),
+  type: v.string(),
+  payloadJson: v.string(),
+  attempt: v.number(),
+  maxAttempts: v.number(),
+  enqueuedAt: v.number(),
+  availableAt: v.number(),
+});
+
+type JobEnvelope = {
+  jobId: string;
+  type: string;
+  payloadJson: string;
+  attempt: number;
+  maxAttempts: number;
+  enqueuedAt: number;
+  availableAt: number;
+};
+
+function toEnvelope(row: {
+  jobId: string;
+  type: string;
+  payloadJson: string;
+  attempt: number;
+  maxAttempts: number;
+  enqueuedAt: number;
+  availableAt: number;
+}): JobEnvelope {
+  return {
+    jobId: row.jobId,
+    type: row.type,
+    payloadJson: row.payloadJson,
+    attempt: row.attempt,
+    maxAttempts: row.maxAttempts,
+    enqueuedAt: row.enqueuedAt,
+    availableAt: row.availableAt,
+  };
+}
+
+function requireNonEmpty(value: string, field: string): void {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    fail('VALIDATION_FAILED', `${field} is required.`);
+  }
+}
+
+function requireNonNegativeInteger(value: number, field: string): void {
+  if (!Number.isInteger(value) || value < 0) {
+    fail('VALIDATION_FAILED', `${field} must be a non-negative integer.`);
+  }
+}
+
+function requireValidPayloadJson(payloadJson: string): void {
+  if (typeof payloadJson !== 'string' || payloadJson.length === 0) {
+    fail('VALIDATION_FAILED', 'payloadJson is required.');
+  }
+  if (payloadJson.length > MAX_PAYLOAD_BYTES) {
+    fail('VALIDATION_FAILED', 'payloadJson exceeds the bounded payload size.', {
+      limitBytes: MAX_PAYLOAD_BYTES,
+    });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadJson);
+  } catch {
+    fail('VALIDATION_FAILED', 'payloadJson must be valid JSON.');
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    fail('VALIDATION_FAILED', 'payloadJson must encode a JSON object.');
+  }
+}
+
+async function findByJobId(ctx: QueryCtx | MutationCtx, jobId: string) {
+  return await ctx.db
+    .query('jobQueue')
+    .withIndex('by_jobId', (q) => q.eq('jobId', jobId))
+    .first();
+}
+
+// --- enqueue ----------------------------------------------------------------
+
+export const enqueue = internalMutation({
+  args: {
+    jobId: v.string(),
+    type: v.string(),
+    payloadJson: v.string(),
+    attempt: v.number(),
+    maxAttempts: v.number(),
+    enqueuedAt: v.number(),
+    availableAt: v.number(),
+    tenantId: v.string(),
+    environment: v.string(),
+    actor: v.string(),
+  },
+  returns: v.object({
+    jobId: v.string(),
+    created: v.boolean(),
+    status: jobQueueStatusValidator,
+  }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.type, 'type');
+    requireNonEmpty(args.tenantId, 'tenantId');
+    requireNonEmpty(args.environment, 'environment');
+    requireNonEmpty(args.actor, 'actor');
+    requireValidPayloadJson(args.payloadJson);
+    requireNonNegativeInteger(args.attempt, 'attempt');
+    requireNonNegativeInteger(args.maxAttempts, 'maxAttempts');
+    if (args.maxAttempts < 1) {
+      fail('VALIDATION_FAILED', 'maxAttempts must be at least 1.');
+    }
+    requireNonNegativeInteger(args.enqueuedAt, 'enqueuedAt');
+    requireNonNegativeInteger(args.availableAt, 'availableAt');
+
+    const existing = await findByJobId(ctx, args.jobId);
+    if (existing !== null) {
+      // Idempotent replay: same identity returns the existing row; a
+      // conflicting reuse of the same jobId fails closed.
+      if (
+        existing.type !== args.type ||
+        existing.tenantId !== args.tenantId ||
+        existing.environment !== args.environment
+      ) {
+        fail('IDEMPOTENCY_CONFLICT', 'jobId already exists with a different identity.', {
+          jobId: args.jobId,
+        });
+      }
+      return { jobId: existing.jobId, created: false, status: existing.status };
+    }
+
+    const now = Date.now();
+    await ctx.db.insert('jobQueue', {
+      jobId: args.jobId,
+      type: args.type,
+      payloadJson: args.payloadJson,
+      attempt: args.attempt,
+      maxAttempts: args.maxAttempts,
+      enqueuedAt: args.enqueuedAt,
+      availableAt: args.availableAt,
+      status: 'READY',
+      tenantId: args.tenantId,
+      environment: args.environment,
+      leaseRecoveries: 0,
+      updatedAt: now,
+      createdAt: now,
+    });
+
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.enqueue',
+      targetType: 'jobQueue',
+      targetId: args.jobId,
+      outcome: 'SUCCESS',
+      metadata: {
+        status: 'READY',
+        attempt: args.attempt,
+        tenantId: args.tenantId,
+        environment: args.environment,
+      },
+    });
+
+    return { jobId: args.jobId, created: true, status: 'READY' as const };
+  },
+});
+
+// --- reserve ----------------------------------------------------------------
+
+/**
+ * Reclaim jobs whose lease expired (worker crash). A reclaimed job returns to
+ * READY without consuming a retry attempt; after `maxAttempts` recoveries the
+ * job is dead-lettered so a poison job cannot loop forever.
+ */
+async function reclaimExpiredLeases(
+  ctx: MutationCtx,
+  now: number,
+  actor: string,
+  limit: number,
+): Promise<number> {
+  const expired = await ctx.db
+    .query('jobQueue')
+    .withIndex('by_status_leaseExpiresAt', (q) =>
+      q.eq('status', 'IN_FLIGHT').lte('leaseExpiresAt', now),
+    )
+    .take(limit);
+
+  let reclaimed = 0;
+  for (const row of expired) {
+    const recoveries = row.leaseRecoveries + 1;
+    if (recoveries >= row.maxAttempts) {
+      await ctx.db.patch(row._id, {
+        status: 'DEAD_LETTERED',
+        reason: 'LEASE_EXPIRED_MAX_RECOVERIES',
+        leaseOwner: undefined,
+        leaseExpiresAt: undefined,
+        leaseRecoveries: recoveries,
+        completedAt: now,
+        updatedAt: now,
+      });
+      await writeAuditEvent(ctx, {
+        actor,
+        action: 'jobQueue.lease_expired.dead_letter',
+        targetType: 'jobQueue',
+        targetId: row.jobId,
+        outcome: 'FAILURE',
+        metadata: { reason: 'LEASE_EXPIRED_MAX_RECOVERIES', attempt: row.attempt },
+      });
+    } else {
+      await ctx.db.patch(row._id, {
+        status: 'READY',
+        availableAt: now,
+        leaseOwner: undefined,
+        leaseExpiresAt: undefined,
+        leaseRecoveries: recoveries,
+        reason: 'LEASE_EXPIRED',
+        updatedAt: now,
+      });
+      await writeAuditEvent(ctx, {
+        actor,
+        action: 'jobQueue.lease_expired.reclaim',
+        targetType: 'jobQueue',
+        targetId: row.jobId,
+        outcome: 'SUCCESS',
+        metadata: { reason: 'LEASE_EXPIRED', attempt: row.attempt },
+      });
+      reclaimed += 1;
+    }
+  }
+  return reclaimed;
+}
+
+export const reserve = internalMutation({
+  args: {
+    now: v.number(),
+    leaseOwner: v.string(),
+    leaseMs: v.number(),
+    tenantId: v.optional(v.string()),
+    environment: v.optional(v.string()),
+    actor: v.string(),
+  },
+  returns: v.union(v.object({ job: jobEnvelope }), v.null()),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.leaseOwner, 'leaseOwner');
+    requireNonEmpty(args.actor, 'actor');
+    requireNonNegativeInteger(args.now, 'now');
+    if (!Number.isInteger(args.leaseMs) || args.leaseMs < 1) {
+      fail('VALIDATION_FAILED', 'leaseMs must be a positive integer.');
+    }
+    if (args.tenantId !== undefined) requireNonEmpty(args.tenantId, 'tenantId');
+    if (args.environment !== undefined) requireNonEmpty(args.environment, 'environment');
+
+    // Crash recovery: reclaim expired leases before handing out new work.
+    await reclaimExpiredLeases(ctx, args.now, args.actor, MAX_SWEEP);
+
+    const scopedTenant = args.tenantId;
+    const scopedEnvironment = args.environment;
+
+    const candidate =
+      scopedTenant !== undefined && scopedEnvironment !== undefined
+        ? await ctx.db
+            .query('jobQueue')
+            .withIndex('by_tenantId_environment_status_availableAt', (q) =>
+              q
+                .eq('tenantId', scopedTenant)
+                .eq('environment', scopedEnvironment)
+                .eq('status', 'READY')
+                .lte('availableAt', args.now),
+            )
+            .first()
+        : await ctx.db
+            .query('jobQueue')
+            .withIndex('by_status_availableAt', (q) =>
+              q.eq('status', 'READY').lte('availableAt', args.now),
+            )
+            .first();
+
+    if (candidate === null) return null;
+
+    // Atomic claim: the read and the patch are one serializable transaction, so
+    // a second concurrent reserve cannot claim the same row.
+    await ctx.db.patch(candidate._id, {
+      status: 'IN_FLIGHT',
+      leaseOwner: args.leaseOwner,
+      leaseExpiresAt: args.now + args.leaseMs,
+      reservedAt: args.now,
+      reason: undefined,
+      updatedAt: args.now,
+    });
+
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.reserve',
+      targetType: 'jobQueue',
+      targetId: candidate.jobId,
+      outcome: 'SUCCESS',
+      metadata: {
+        status: 'IN_FLIGHT',
+        attempt: candidate.attempt,
+        tenantId: candidate.tenantId,
+        environment: candidate.environment,
+      },
+    });
+
+    return { job: toEnvelope(candidate) };
+  },
+});
+
+// --- ack --------------------------------------------------------------------
+
+export const ack = internalMutation({
+  args: { jobId: v.string(), actor: v.string() },
+  returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.actor, 'actor');
+    const row = await findByJobId(ctx, args.jobId);
+    if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
+    if (row.status !== 'IN_FLIGHT') {
+      fail('CONFLICT', 'Only an in-flight job can be acknowledged.', { jobId: args.jobId });
+    }
+    const now = Date.now();
+    await ctx.db.patch(row._id, {
+      status: 'ACKED',
+      completedAt: now,
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      updatedAt: now,
+    });
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.ack',
+      targetType: 'jobQueue',
+      targetId: args.jobId,
+      outcome: 'SUCCESS',
+      metadata: { status: 'ACKED', attempt: row.attempt },
+    });
+    return { jobId: args.jobId, status: 'ACKED' as const };
+  },
+});
+
+// --- dead-letter ------------------------------------------------------------
+
+export const deadLetter = internalMutation({
+  args: { jobId: v.string(), reason: v.string(), actor: v.string() },
+  returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.actor, 'actor');
+    const row = await findByJobId(ctx, args.jobId);
+    if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
+    if (row.status === 'ACKED' || row.status === 'DEAD_LETTERED') {
+      // Terminal: replay cannot resurrect or re-classify a finished job.
+      return { jobId: args.jobId, status: row.status };
+    }
+    const now = Date.now();
+    await ctx.db.patch(row._id, {
+      status: 'DEAD_LETTERED',
+      reason: args.reason,
+      completedAt: now,
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      updatedAt: now,
+    });
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.dead_letter',
+      targetType: 'jobQueue',
+      targetId: args.jobId,
+      outcome: 'FAILURE',
+      metadata: { status: 'DEAD_LETTERED', reason: args.reason, attempt: row.attempt },
+    });
+    return { jobId: args.jobId, status: 'DEAD_LETTERED' as const };
+  },
+});
+
+// --- hold (governance) ------------------------------------------------------
+
+export const hold = internalMutation({
+  args: { jobId: v.string(), reason: v.string(), actor: v.string() },
+  returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.actor, 'actor');
+    const row = await findByJobId(ctx, args.jobId);
+    if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
+    if (row.status === 'ACKED' || row.status === 'DEAD_LETTERED') {
+      // A finished job is never resurrected by a governance hold.
+      return { jobId: args.jobId, status: row.status };
+    }
+    if (row.status === 'QUARANTINED') {
+      // An ambiguous delivery stays quarantined; a hold must not downgrade it.
+      return { jobId: args.jobId, status: row.status };
+    }
+    const now = Date.now();
+    // NOTE: `attempt` is deliberately unchanged — a governance hold preserves
+    // the accepted job without consuming its retry budget.
+    await ctx.db.patch(row._id, {
+      status: 'HELD',
+      reason: args.reason,
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      updatedAt: now,
+    });
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.hold',
+      targetType: 'jobQueue',
+      targetId: args.jobId,
+      outcome: 'SUCCESS',
+      metadata: { status: 'HELD', reason: args.reason, attempt: row.attempt },
+    });
+    return { jobId: args.jobId, status: 'HELD' as const };
+  },
+});
+
+// --- hold for reconciliation (ambiguous delivery) ---------------------------
+
+export const holdForReconciliation = internalMutation({
+  args: { jobId: v.string(), reason: v.string(), actor: v.string() },
+  returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.actor, 'actor');
+    const row = await findByJobId(ctx, args.jobId);
+    if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
+    if (row.status === 'ACKED' || row.status === 'DEAD_LETTERED') {
+      return { jobId: args.jobId, status: row.status };
+    }
+    const now = Date.now();
+    await ctx.db.patch(row._id, {
+      status: 'QUARANTINED',
+      reason: args.reason,
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      updatedAt: now,
+    });
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.quarantine',
+      targetType: 'jobQueue',
+      targetId: args.jobId,
+      outcome: 'SUCCESS',
+      metadata: { status: 'QUARANTINED', reason: args.reason, attempt: row.attempt },
+    });
+    return { jobId: args.jobId, status: 'QUARANTINED' as const };
+  },
+});
+
+// --- release (governance hold lifted) ---------------------------------------
+
+export const release = internalMutation({
+  args: {
+    now: v.number(),
+    actor: v.string(),
+    tenantId: v.optional(v.string()),
+    environment: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({ released: v.number() }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.actor, 'actor');
+    requireNonNegativeInteger(args.now, 'now');
+    if (args.tenantId !== undefined) requireNonEmpty(args.tenantId, 'tenantId');
+    if (args.environment !== undefined) requireNonEmpty(args.environment, 'environment');
+    const limit = Math.min(Math.max(args.limit ?? MAX_SWEEP, 1), MAX_SWEEP);
+
+    const scopedTenant = args.tenantId;
+    const scopedEnvironment = args.environment;
+
+    // Only HELD jobs are released. QUARANTINED (ambiguous) jobs are never
+    // auto-replayed by a release sweep.
+    const held =
+      scopedTenant !== undefined && scopedEnvironment !== undefined
+        ? await ctx.db
+            .query('jobQueue')
+            .withIndex('by_tenantId_environment_status_enqueuedAt', (q) =>
+              q
+                .eq('tenantId', scopedTenant)
+                .eq('environment', scopedEnvironment)
+                .eq('status', 'HELD'),
+            )
+            .take(limit)
+        : await ctx.db
+            .query('jobQueue')
+            .withIndex('by_status_enqueuedAt', (q) => q.eq('status', 'HELD'))
+            .take(limit);
+
+    for (const row of held) {
+      await ctx.db.patch(row._id, {
+        status: 'READY',
+        availableAt: args.now,
+        reason: undefined,
+        updatedAt: args.now,
+      });
+    }
+
+    if (held.length > 0) {
+      await writeAuditEvent(ctx, {
+        actor: args.actor,
+        action: 'jobQueue.release',
+        targetType: 'jobQueue',
+        targetId: 'release',
+        outcome: 'SUCCESS',
+        metadata: { status: 'READY', attempt: held.length },
+      });
+    }
+
+    return { released: held.length };
+  },
+});
+
+// --- size / inspection ------------------------------------------------------
+
+export const size = internalQuery({
+  args: {
+    tenantId: v.optional(v.string()),
+    environment: v.optional(v.string()),
+  },
+  returns: v.object({
+    size: v.number(),
+    inFlight: v.number(),
+    held: v.number(),
+    quarantined: v.number(),
+    deadLettered: v.number(),
+    acked: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const scopedTenant = args.tenantId;
+    const scopedEnvironment = args.environment;
+    const scoped = scopedTenant !== undefined && scopedEnvironment !== undefined;
+
+    async function countStatus(status: JobQueueStatus): Promise<number> {
+      const rows = scoped
+        ? await ctx.db
+            .query('jobQueue')
+            .withIndex('by_tenantId_environment_status_availableAt', (q) =>
+              q
+                .eq('tenantId', scopedTenant as string)
+                .eq('environment', scopedEnvironment as string)
+                .eq('status', status),
+            )
+            .take(MAX_SWEEP)
+        : await ctx.db
+            .query('jobQueue')
+            .withIndex('by_status_availableAt', (q) => q.eq('status', status))
+            .take(MAX_SWEEP);
+      return rows.length;
+    }
+
+    return {
+      size: await countStatus('READY'),
+      inFlight: await countStatus('IN_FLIGHT'),
+      held: await countStatus('HELD'),
+      quarantined: await countStatus('QUARANTINED'),
+      deadLettered: await countStatus('DEAD_LETTERED'),
+      acked: await countStatus('ACKED'),
+    };
+  },
+});
+
+export const getByJobId = internalQuery({
+  args: { jobId: v.string() },
+  returns: v.union(jobQueueDoc, v.null()),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    return await findByJobId(ctx, args.jobId);
+  },
+});
+
+export const listByStatus = internalQuery({
+  args: {
+    status: jobQueueStatusValidator,
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(jobQueueDoc),
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), MAX_SWEEP);
+    return await ctx.db
+      .query('jobQueue')
+      .withIndex('by_status_enqueuedAt', (q) => q.eq('status', args.status))
+      .take(limit);
+  },
+});

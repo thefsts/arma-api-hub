@@ -15,10 +15,12 @@
 
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
+import type { QueryCtx } from './_generated/server';
 import { onboardingStateValidator } from './lib/validators';
 import {
   requireAuthorizationContext,
   requireServiceScope,
+  requireServiceDelegation,
   requireAdminAuthority,
   requireEnvironment,
   filterByServiceScope,
@@ -391,223 +393,285 @@ export const listByProduct = internalQuery({
  * a bounded ALLOW/DENY. `now` is supplied by the caller so the query stays
  * deterministic (no wall-clock in a query handler).
  */
-export const route = internalQuery({
-  args: {
-    productId: v.string(),
-    tenantId: v.string(),
-    environment: v.string(),
-    hubRoutingIdentity: v.string(),
-    operation: v.string(),
-    scope: v.string(),
-    contractVersion: v.string(),
-    apiVersion: v.string(),
-    now: v.number(),
-  },
-  returns: v.union(
-    v.object({
-      allowed: v.literal(true),
-      route: v.object({
-        productId: v.string(),
-        tenantId: v.string(),
-        environment: v.string(),
-        hubRoutingIdentity: v.string(),
-        operation: v.string(),
-        scope: v.string(),
-        contractVersion: v.string(),
-        apiVersion: v.string(),
-        credentialReference: v.string(),
-      }),
+const routeArgs = {
+  productId: v.string(),
+  tenantId: v.string(),
+  environment: v.string(),
+  hubRoutingIdentity: v.string(),
+  operation: v.string(),
+  scope: v.string(),
+  contractVersion: v.string(),
+  apiVersion: v.string(),
+  now: v.number(),
+};
+
+const routeDecisionValidator = v.union(
+  v.object({
+    allowed: v.literal(true),
+    route: v.object({
+      productId: v.string(),
+      tenantId: v.string(),
+      environment: v.string(),
+      hubRoutingIdentity: v.string(),
+      operation: v.string(),
+      scope: v.string(),
+      contractVersion: v.string(),
+      apiVersion: v.string(),
+      credentialReference: v.string(),
     }),
-    v.object({
-      allowed: v.literal(false),
-      code: v.string(),
-      // How the durable worker must treat the denial (never blanket TERMINAL).
-      disposition: v.string(),
-    }),
-  ),
-  handler: async (ctx, args) => {
-    const authz = await requireAuthorizationContext(ctx);
-    requireServiceScope(authz, args.hubRoutingIdentity);
-    // Exact binding lookup on the composite index. 0 rows → no onboarding for
-    // this exact binding; 1 row → the routing authority; >1 rows → conflicting
-    // authority (fail closed). Never `.first()`, never a bounded `.take(N)`
-    // scan whose limit could hide a conflicting sibling. The environment is part
-    // of the binding key, so a missing exact binding is reported by the pure
-    // decision as PRODUCT_DENIED (the product is not onboarded for that
-    // environment) — no silent environment escalation is possible.
-    const rows = await ctx.db
-      .query('productOnboardings')
-      .withIndex('by_productId_tenantId_environment', (q) =>
-        q
-          .eq('productId', args.productId)
-          .eq('tenantId', args.tenantId)
-          .eq('environment', args.environment),
+  }),
+  v.object({
+    allowed: v.literal(false),
+    code: v.string(),
+    // How the durable worker must treat the denial (never blanket TERMINAL).
+    disposition: v.string(),
+  }),
+);
+
+type RouteArgs = {
+  productId: string;
+  tenantId: string;
+  environment: string;
+  hubRoutingIdentity: string;
+  operation: string;
+  scope: string;
+  contractVersion: string;
+  apiVersion: string;
+  now: number;
+};
+
+/**
+ * The shared routing evaluation: onboarding decision + governance controls.
+ * It performs NO authentication — callers must have already authenticated and
+ * authorized the request (see `route` for the user-identity path and
+ * `routeForService` for the delegated service-boundary path).
+ */
+async function evaluateRoute(ctx: QueryCtx, args: RouteArgs) {
+  // Exact binding lookup on the composite index. 0 rows → no onboarding for
+  // this exact binding; 1 row → the routing authority; >1 rows → conflicting
+  // authority (fail closed). Never `.first()`, never a bounded `.take(N)`
+  // scan whose limit could hide a conflicting sibling. The environment is part
+  // of the binding key, so a missing exact binding is reported by the pure
+  // decision as PRODUCT_DENIED (the product is not onboarded for that
+  // environment) — no silent environment escalation is possible.
+  const rows = await ctx.db
+    .query('productOnboardings')
+    .withIndex('by_productId_tenantId_environment', (q) =>
+      q
+        .eq('productId', args.productId)
+        .eq('tenantId', args.tenantId)
+        .eq('environment', args.environment),
+    )
+    .take(2);
+  // Conflicting authorization: more than one onboarding claims the same exact
+  // binding. Fail closed rather than pick one.
+  if (rows.length > 1) {
+    return {
+      allowed: false as const,
+      code: 'CONFLICT' as const,
+      disposition: 'TERMINAL' as const,
+    };
+  }
+  const record = rows[0] ?? null;
+  const onboarding: ProductOnboardingRecord | null = record
+    ? {
+        productId: record.productId,
+        tenantId: record.tenantId,
+        environment: record.environment,
+        hubRoutingIdentity: record.hubRoutingIdentity,
+        allowedScopes: record.allowedScopes,
+        allowedOperations: record.allowedOperations,
+        credentialReference: record.credentialReference,
+        contractVersion: record.contractVersion,
+        state: record.state,
+        history: record.history,
+        ...(record.credentialExpiresAt !== undefined
+          ? { credentialExpiresAt: record.credentialExpiresAt }
+          : {}),
+      }
+    : null;
+  const decision = decideRouting(
+    {
+      productId: args.productId,
+      tenantId: args.tenantId,
+      environment: args.environment,
+      hubRoutingIdentity: args.hubRoutingIdentity,
+      operation: args.operation,
+      scope: args.scope,
+      contractVersion: args.contractVersion,
+      apiVersion: args.apiVersion,
+    },
+    onboarding,
+    args.now,
+  );
+  if (!decision.allowed) {
+    return {
+      allowed: false as const,
+      code: decision.code,
+      disposition: decision.disposition,
+    };
+  }
+  // -----------------------------------------------------------------------
+  // Governance controls (Phase 8 final runtime readiness).
+  //
+  // Evaluated from server-authoritative records, never from caller input.
+  // Connector/vendor scope is derived from the service's connector
+  // subscriptions; the billing period is derived from the trusted `now`.
+  //
+  //   * credential revocation  -> TERMINAL (permanent, unbypassable)
+  //   * kill switch            -> HELD     (temporary, budget-free, resumable)
+  //   * vendor shutdown        -> HELD     (temporary, budget-free, resumable)
+  //   * spend limit BLOCK/THROTTLE -> HELD (temporary, budget-free, resumable)
+  //
+  // A temporary governance block preserves the accepted job; it never
+  // discards it and never consumes its retry budget.
+  // -----------------------------------------------------------------------
+  const serviceId = args.hubRoutingIdentity;
+  const credentialReference = decision.route.credentialReference;
+
+  // 1. Credential revocation. Permanent: a revoked credential can never be
+  //    used to dispatch, regardless of onboarding state.
+  const credentials = await ctx.db
+    .query('credentialVersions')
+    .withIndex('by_keyId', (q) => q.eq('keyId', credentialReference))
+    .take(20);
+  if (credentials.some((c) => c.state === 'REVOKED')) {
+    return {
+      allowed: false as const,
+      code: 'CREDENTIAL_REVOKED' as const,
+      disposition: 'TERMINAL' as const,
+    };
+  }
+
+  // 2. Service-scoped kill switch.
+  const serviceSwitches = await ctx.db
+    .query('killSwitches')
+    .withIndex('by_scope_target', (q) => q.eq('scope', 'SERVICE').eq('targetId', serviceId))
+    .take(2);
+  if (serviceSwitches.some((k) => k.engaged)) {
+    return {
+      allowed: false as const,
+      code: 'KILL_SWITCH_ENGAGED' as const,
+      disposition: 'HELD' as const,
+    };
+  }
+
+  // 3. Control-plane-wide kill switch (global).
+  const controlPlaneSwitches = await ctx.db
+    .query('killSwitches')
+    .withIndex('by_scope_target', (q) => q.eq('scope', 'CONTROL_PLANE').eq('targetId', 'global'))
+    .take(2);
+  if (controlPlaneSwitches.some((k) => k.engaged)) {
+    return {
+      allowed: false as const,
+      code: 'KILL_SWITCH_ENGAGED' as const,
+      disposition: 'HELD' as const,
+    };
+  }
+
+  // 4. Connector-scoped controls derived from the service's connectors.
+  const billingPeriod = billingPeriodFromEpochMs(args.now);
+  const connectors = await ctx.db
+    .query('connectorSubscriptions')
+    .withIndex('by_serviceId', (q) => q.eq('serviceId', serviceId))
+    .take(50);
+  for (const connector of connectors) {
+    const connectorSwitches = await ctx.db
+      .query('killSwitches')
+      .withIndex('by_scope_target', (q) =>
+        q.eq('scope', 'CONNECTOR').eq('targetId', connector.connectorId),
       )
       .take(2);
-    // Conflicting authorization: more than one onboarding claims the same exact
-    // binding. Fail closed rather than pick one.
-    if (rows.length > 1) {
+    if (connectorSwitches.some((k) => k.engaged)) {
       return {
         allowed: false as const,
-        code: 'CONFLICT' as const,
-        disposition: 'TERMINAL' as const,
+        code: 'KILL_SWITCH_ENGAGED' as const,
+        disposition: 'HELD' as const,
       };
     }
-    const record = rows[0] ?? null;
-    const onboarding: ProductOnboardingRecord | null = record
-      ? {
-          productId: record.productId,
-          tenantId: record.tenantId,
-          environment: record.environment,
-          hubRoutingIdentity: record.hubRoutingIdentity,
-          allowedScopes: record.allowedScopes,
-          allowedOperations: record.allowedOperations,
-          credentialReference: record.credentialReference,
-          contractVersion: record.contractVersion,
-          state: record.state,
-          history: record.history,
-          ...(record.credentialExpiresAt !== undefined
-            ? { credentialExpiresAt: record.credentialExpiresAt }
-            : {}),
-        }
-      : null;
-    const decision = decideRouting(
-      {
-        productId: args.productId,
-        tenantId: args.tenantId,
-        environment: args.environment,
-        hubRoutingIdentity: args.hubRoutingIdentity,
-        operation: args.operation,
-        scope: args.scope,
-        contractVersion: args.contractVersion,
-        apiVersion: args.apiVersion,
-      },
-      onboarding,
-      args.now,
-    );
-    if (!decision.allowed) {
-      return {
-        allowed: false as const,
-        code: decision.code,
-        disposition: decision.disposition,
-      };
-    }
-    // -----------------------------------------------------------------------
-    // Governance controls (Phase 8 final runtime readiness).
-    //
-    // Evaluated from server-authoritative records, never from caller input.
-    // Connector/vendor scope is derived from the service's connector
-    // subscriptions; the billing period is derived from the trusted `now`.
-    //
-    //   * credential revocation  -> TERMINAL (permanent, unbypassable)
-    //   * kill switch            -> HELD     (temporary, budget-free, resumable)
-    //   * vendor shutdown        -> HELD     (temporary, budget-free, resumable)
-    //   * spend limit BLOCK/THROTTLE -> HELD (temporary, budget-free, resumable)
-    //
-    // A temporary governance block preserves the accepted job; it never
-    // discards it and never consumes its retry budget.
-    // -----------------------------------------------------------------------
-    const serviceId = args.hubRoutingIdentity;
-    const credentialReference = decision.route.credentialReference;
-
-    // 1. Credential revocation. Permanent: a revoked credential can never be
-    //    used to dispatch, regardless of onboarding state.
-    const credentials = await ctx.db
-      .query('credentialVersions')
-      .withIndex('by_keyId', (q) => q.eq('keyId', credentialReference))
+    const shutdowns = await ctx.db
+      .query('vendorShutdownControls')
+      .withIndex('by_vendorId', (q) => q.eq('vendorId', connector.vendorId))
       .take(20);
-    if (credentials.some((c) => c.state === 'REVOKED')) {
+    if (
+      shutdowns.some(
+        (s) =>
+          s.status === 'ACTIVE' &&
+          (s.connectorId === undefined || s.connectorId === connector.connectorId),
+      )
+    ) {
       return {
         allowed: false as const,
-        code: 'CREDENTIAL_REVOKED' as const,
-        disposition: 'TERMINAL' as const,
-      };
-    }
-
-    // 2. Service-scoped kill switch.
-    const serviceSwitches = await ctx.db
-      .query('killSwitches')
-      .withIndex('by_scope_target', (q) => q.eq('scope', 'SERVICE').eq('targetId', serviceId))
-      .take(2);
-    if (serviceSwitches.some((k) => k.engaged)) {
-      return {
-        allowed: false as const,
-        code: 'KILL_SWITCH_ENGAGED' as const,
+        code: 'VENDOR_SHUTDOWN' as const,
         disposition: 'HELD' as const,
       };
     }
-
-    // 3. Control-plane-wide kill switch (global).
-    const controlPlaneSwitches = await ctx.db
-      .query('killSwitches')
-      .withIndex('by_scope_target', (q) => q.eq('scope', 'CONTROL_PLANE').eq('targetId', 'global'))
+    const limits = await ctx.db
+      .query('spendingLimits')
+      .withIndex('by_connectorId_billingPeriod', (q) =>
+        q.eq('connectorId', connector.connectorId).eq('billingPeriod', billingPeriod),
+      )
       .take(2);
-    if (controlPlaneSwitches.some((k) => k.engaged)) {
-      return {
-        allowed: false as const,
-        code: 'KILL_SWITCH_ENGAGED' as const,
-        disposition: 'HELD' as const,
-      };
-    }
-
-    // 4. Connector-scoped controls derived from the service's connectors.
-    const billingPeriod = billingPeriodFromEpochMs(args.now);
-    const connectors = await ctx.db
-      .query('connectorSubscriptions')
-      .withIndex('by_serviceId', (q) => q.eq('serviceId', serviceId))
-      .take(50);
-    for (const connector of connectors) {
-      const connectorSwitches = await ctx.db
-        .query('killSwitches')
-        .withIndex('by_scope_target', (q) =>
-          q.eq('scope', 'CONNECTOR').eq('targetId', connector.connectorId),
-        )
-        .take(2);
-      if (connectorSwitches.some((k) => k.engaged)) {
-        return {
-          allowed: false as const,
-          code: 'KILL_SWITCH_ENGAGED' as const,
-          disposition: 'HELD' as const,
-        };
-      }
-      const shutdowns = await ctx.db
-        .query('vendorShutdownControls')
-        .withIndex('by_vendorId', (q) => q.eq('vendorId', connector.vendorId))
-        .take(20);
+    for (const limit of limits) {
       if (
-        shutdowns.some(
-          (s) =>
-            s.status === 'ACTIVE' &&
-            (s.connectorId === undefined || s.connectorId === connector.connectorId),
-        )
+        (limit.action === 'BLOCK' || limit.action === 'THROTTLE') &&
+        limit.consumedMinor >= limit.limitMinor
       ) {
         return {
           allowed: false as const,
-          code: 'VENDOR_SHUTDOWN' as const,
+          code: 'SPEND_LIMIT_BLOCKED' as const,
           disposition: 'HELD' as const,
         };
       }
-      const limits = await ctx.db
-        .query('spendingLimits')
-        .withIndex('by_connectorId_billingPeriod', (q) =>
-          q.eq('connectorId', connector.connectorId).eq('billingPeriod', billingPeriod),
-        )
-        .take(2);
-      for (const limit of limits) {
-        if (
-          (limit.action === 'BLOCK' || limit.action === 'THROTTLE') &&
-          limit.consumedMinor >= limit.limitMinor
-        ) {
-          return {
-            allowed: false as const,
-            code: 'SPEND_LIMIT_BLOCKED' as const,
-            disposition: 'HELD' as const,
-          };
-        }
-      }
     }
+  }
 
-    return { allowed: true as const, route: decision.route };
+  return { allowed: true as const, route: decision.route };
+}
+
+/**
+ * The user-identity routing authority (unchanged contract): the caller must be
+ * a verified, durably-authorized principal with service scope for the routing
+ * identity.
+ */
+export const route = internalQuery({
+  args: routeArgs,
+  returns: routeDecisionValidator,
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireServiceScope(authz, args.hubRoutingIdentity);
+    return await evaluateRoute(ctx, args);
+  },
+});
+
+/**
+ * The delegated SERVICE-boundary routing authority.
+ *
+ * Used by the bearer-authenticated Hub-internal routing gate
+ * (`convex/http.ts` → `/internal/routing-gate/route`), which has no end-user
+ * identity. The caller passes the boundary's own service id (`gateServiceId`),
+ * which is resolved against a durable `principalAuthorizations` record and must
+ * be an ACTIVE SERVICE principal explicitly delegated (a) routing authority for
+ * the target `hubRoutingIdentity` and (b) the requested `environment`.
+ *
+ * This grants no administrative authority: it returns exactly the same bounded
+ * routing decision as `route`, and it is reachable only from an internal
+ * function (never client-callable, never a public Convex function).
+ */
+export const routeForService = internalQuery({
+  args: {
+    ...routeArgs,
+    gateServiceId: v.string(),
+  },
+  returns: routeDecisionValidator,
+  handler: async (ctx, args) => {
+    await requireServiceDelegation(
+      ctx,
+      args.gateServiceId,
+      args.hubRoutingIdentity,
+      args.environment,
+    );
+    return await evaluateRoute(ctx, args);
   },
 });
 
