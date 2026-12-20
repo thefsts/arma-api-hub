@@ -36,11 +36,13 @@
 import {
   sha256Hex,
   verifySignedReceipt,
+  type DeliveryDisposition,
   type GovernedRequest,
   type ReceiptVerificationConfig,
 } from '@arma/compliance-core-client';
 import { ENVIRONMENTS, SUPPORTED_API_VERSIONS } from './constants.js';
 import type { Environment } from './constants.js';
+import { CORE_DENIAL_CODES, HUB_DENIAL_CODES } from './denial-map.js';
 import type { HubResponse, HubTransport } from './transport.js';
 
 export interface HubEndpointContract {
@@ -76,6 +78,14 @@ function isAbsoluteHttpUrl(value: string): boolean {
   }
 }
 
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /** Fail-closed validation of the Hub endpoint contract. */
 export function assertHubEndpointContract(contract: HubEndpointContract): void {
   if (!contract.confirmed) {
@@ -88,6 +98,14 @@ export function assertHubEndpointContract(contract: HubEndpointContract): void {
     throw new HubEndpointContractError(
       'HUB_ENDPOINT_INVALID',
       'API Hub baseUrl must be an absolute http(s) URL',
+    );
+  }
+  // PM correction #1: enforce an approved TLS destination. Only DEVELOPMENT may
+  // use plain http; PREVIEW and PRODUCTION must be https.
+  if (contract.environment !== 'DEVELOPMENT' && !isHttpsUrl(contract.baseUrl)) {
+    throw new HubEndpointContractError(
+      'HUB_ENDPOINT_TLS_REQUIRED',
+      `API Hub baseUrl must use https in ${contract.environment}`,
     );
   }
   for (const [name, value] of [
@@ -148,9 +166,15 @@ export interface HttpHubTransportConfig {
    * to the request is rejected.
    */
   readonly receiptVerification: ReceiptVerificationConfig;
+  /** Max age (ms) of a Hub health observation before it is treated as unknown. */
+  readonly healthMaxAgeMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MIN_TIMEOUT_MS = 100;
+const MAX_TIMEOUT_MS = 60_000;
+const DEFAULT_HEALTH_MAX_AGE_MS = 5 * 60 * 1000;
+const HEALTH_FUTURE_SKEW_MS = 30 * 1000;
 
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, '')}${path}`;
@@ -166,17 +190,31 @@ function codeForStatus(status: number): string {
   return 'DEPENDENCY_UNAVAILABLE';
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 429 || status >= 500;
+/**
+ * Only demonstrably pre-acceptance failures are clean-retryable. 429 is a
+ * rate-limit rejection before processing; 4xx is a terminal rejection; 5xx and
+ * unknown statuses may follow acceptance and are AMBIGUOUS (quarantine).
+ */
+function dispositionForStatus(status: number): DeliveryDisposition {
+  if (status === 429) return 'CLEAN_RETRYABLE';
+  if (status >= 400 && status < 500) return 'TERMINAL';
+  return 'AMBIGUOUS';
 }
 
-/** Best-effort extraction of a bounded error code from a Hub error body. */
+const KNOWN_DENIAL_CODES = new Set<string>([...CORE_DENIAL_CODES, ...HUB_DENIAL_CODES]);
+
+/**
+ * Best-effort extraction of a bounded error code from a Hub error body.
+ * Only codes from the closed denial set are accepted; an unknown code in the
+ * body is ignored and the caller falls back to the status-derived code, so
+ * untrusted upstream text never escapes as a failure code.
+ */
 function extractErrorCode(text: string): string | null {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     for (const key of ['error', 'code', 'failureCode']) {
       const value = parsed[key];
-      if (typeof value === 'string' && /^[A-Z][A-Z0-9_]{2,63}$/.test(value)) return value;
+      if (typeof value === 'string' && KNOWN_DENIAL_CODES.has(value)) return value;
     }
   } catch {
     // Non-JSON body: fall through to status-derived code.
@@ -184,11 +222,14 @@ function extractErrorCode(text: string): string | null {
   return null;
 }
 
-async function readBody(response: FetchLikeResponse): Promise<string> {
+type BodyReadResult = { readonly ok: true; readonly text: string } | { readonly ok: false };
+
+async function readBody(response: FetchLikeResponse): Promise<BodyReadResult> {
   try {
-    return await response.text();
+    const text = await response.text();
+    return { ok: true, text };
   } catch {
-    return '';
+    return { ok: false };
   }
 }
 
@@ -217,19 +258,33 @@ interface ParsedHealth {
   readonly killSwitchEngaged: boolean;
   readonly contractVersion: string | null;
   readonly ready: boolean | null;
+  /** Freshness timestamp (ms) if the body carries checkedAt/observedAt. */
+  readonly checkedAt: number | null;
+}
+
+const EMPTY_HEALTH: ParsedHealth = Object.freeze({
+  parsed: false,
+  status: null,
+  killSwitchEngaged: false,
+  contractVersion: null,
+  ready: null,
+  checkedAt: null,
+});
+
+function parseTimestamp(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
 }
 
 function parseHealthBody(text: string): ParsedHealth {
   try {
     const obj = JSON.parse(text) as unknown;
     if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
-      return {
-        parsed: false,
-        status: null,
-        killSwitchEngaged: false,
-        contractVersion: null,
-        ready: null,
-      };
+      return EMPTY_HEALTH;
     }
     const record = obj as Record<string, unknown>;
     const killSwitchEngaged =
@@ -250,17 +305,14 @@ function parseHealthBody(text: string): ParsedHealth {
       contractVersion:
         typeof record['contractVersion'] === 'string' ? record['contractVersion'] : null,
       ready,
+      checkedAt: parseTimestamp(record['checkedAt'] ?? record['observedAt']),
     };
   } catch {
-    return {
-      parsed: false,
-      status: null,
-      killSwitchEngaged: false,
-      contractVersion: null,
-      ready: null,
-    };
+    return EMPTY_HEALTH;
   }
 }
+
+const AVAILABLE_STATUSES = new Set(['AVAILABLE', 'HEALTHY', 'READY', 'OK', 'UP']);
 
 const UNAVAILABLE_STATUSES = new Set([
   'UNAVAILABLE',
@@ -301,7 +353,15 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
     );
   }
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new HubEndpointContractError(
+      'HUB_TIMEOUT_INVALID',
+      `HTTP Hub transport timeoutMs must be between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}`,
+    );
+  }
+  const healthMaxAgeMs = config.healthMaxAgeMs ?? DEFAULT_HEALTH_MAX_AGE_MS;
   const verification = config.receiptVerification;
+  const now = verification.now ?? (() => Date.now());
   const { endpoint } = config;
 
   async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -323,6 +383,7 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
           code: 'ENVIRONMENT_DENIED',
           correlationId: signed.correlationId,
           retryable: false,
+          disposition: 'TERMINAL',
         };
       }
       if (signed.apiVersion !== endpoint.apiVersion) {
@@ -331,6 +392,7 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
           code: 'UNSUPPORTED_VERSION',
           correlationId: signed.correlationId,
           retryable: false,
+          disposition: 'TERMINAL',
         };
       }
 
@@ -359,11 +421,34 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
           code: 'INTEGRITY_FAILED',
           correlationId: signed.correlationId,
           retryable: false,
+          disposition: 'TERMINAL',
           reason: 'REDIRECT_DENIED',
         };
       }
 
-      const text = await readBody(response);
+      const readResult = await readBody(response);
+      if (!readResult.ok) {
+        // A body we could not read cannot prove acceptance OR rejection.
+        if (response.ok) {
+          return {
+            ok: false,
+            code: 'INTEGRITY_FAILED',
+            correlationId: signed.correlationId,
+            retryable: false,
+            disposition: 'AMBIGUOUS',
+            reason: 'BODY_READ_FAILED',
+          };
+        }
+        const disposition = dispositionForStatus(response.status);
+        return {
+          ok: false,
+          code: codeForStatus(response.status),
+          correlationId: signed.correlationId,
+          retryable: disposition === 'CLEAN_RETRYABLE',
+          disposition,
+        };
+      }
+      const text = readResult.text;
       if (response.ok) {
         // A 2xx is only trusted as a verified signed acceptance receipt bound
         // to the exact request, correlation and body bytes.
@@ -382,6 +467,7 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
             code: verificationResult.code,
             correlationId: signed.correlationId,
             retryable: false,
+            disposition: 'AMBIGUOUS',
             reason: verificationResult.reason,
           };
         }
@@ -392,6 +478,7 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
             code: receipt.reasonCode ?? 'VALIDATION_FAILED',
             correlationId: signed.correlationId,
             retryable: false,
+            disposition: 'TERMINAL',
             reason: `RECEIPT_${receipt.status}`,
           };
         }
@@ -405,11 +492,13 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
         };
       }
       const code = extractErrorCode(text) ?? codeForStatus(response.status);
+      const disposition = dispositionForStatus(response.status);
       return {
         ok: false,
         code,
         correlationId: signed.correlationId,
-        retryable: isRetryableStatus(response.status),
+        retryable: disposition === 'CLEAN_RETRYABLE',
+        disposition,
       };
     },
 
@@ -425,8 +514,11 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
         if (!response.ok) {
           return { available: false, killSwitchEngaged: false };
         }
-        const text = await readBody(response);
-        const health = parseHealthBody(text);
+        const readResult = await readBody(response);
+        if (!readResult.ok) {
+          return { available: false, killSwitchEngaged: false };
+        }
+        const health = parseHealthBody(readResult.text);
         if (!health.parsed) {
           // A 2xx health body we cannot parse is not a validated health signal.
           return { available: false, killSwitchEngaged: false };
@@ -434,10 +526,28 @@ export function createHttpHubTransport(config: HttpHubTransportConfig): HubTrans
         if (health.contractVersion !== null && health.contractVersion !== endpoint.apiVersion) {
           return { available: false, killSwitchEngaged: health.killSwitchEngaged };
         }
+        // Freshness: a health observation without a timestamp, or one that is
+        // stale/future-dated, is UNKNOWN — never reported as available.
+        if (health.checkedAt === null) {
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
+        const age = now() - health.checkedAt;
+        if (age > healthMaxAgeMs || age < -HEALTH_FUTURE_SKEW_MS) {
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
         if (health.ready === false) {
           return { available: false, killSwitchEngaged: health.killSwitchEngaged };
         }
-        if (health.status !== null && UNAVAILABLE_STATUSES.has(health.status.toUpperCase())) {
+        if (health.status === null) {
+          // Unknown status stays unknown.
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
+        const normalized = health.status.toUpperCase();
+        if (UNAVAILABLE_STATUSES.has(normalized)) {
+          return { available: false, killSwitchEngaged: health.killSwitchEngaged };
+        }
+        if (!AVAILABLE_STATUSES.has(normalized)) {
+          // An unrecognized status is unknown, not available.
           return { available: false, killSwitchEngaged: health.killSwitchEngaged };
         }
         return { available: true, killSwitchEngaged: health.killSwitchEngaged };

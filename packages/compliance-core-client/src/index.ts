@@ -777,9 +777,34 @@ export function assertNoDirectCoreDatabaseAccess(sourceText: string): void {
 // ---------------------------------------------------------------------------
 // Transport result + adapter interface (transport-only; never decides compliance).
 // ---------------------------------------------------------------------------
+/**
+ * Delivery disposition for a bounded transport failure (PM correction #2).
+ *
+ * Preserved EXPLICITLY on the shared `TransportResult` so an AMBIGUOUS or HELD
+ * outcome is never flattened into a terminal failure by a downstream worker.
+ *   * CLEAN_RETRYABLE — demonstrably pre-acceptance; safe to retry.
+ *   * AMBIGUOUS       — the remote may have accepted the request; quarantine,
+ *                       never blind-retry.
+ *   * TERMINAL        — rejected before or by the remote; do not retry.
+ *   * HELD            — blocked by a kill switch / governance hold.
+ */
+export type DeliveryDisposition = 'CLEAN_RETRYABLE' | 'AMBIGUOUS' | 'TERMINAL' | 'HELD';
+
 export type TransportResult =
   | { readonly ok: true; readonly body: string; readonly correlationId: string }
-  | { readonly ok: false; readonly error: ApiError; readonly retryable: boolean };
+  | {
+      readonly ok: false;
+      readonly error: ApiError;
+      readonly retryable: boolean;
+      /**
+       * Explicit delivery disposition shared with the worker boundary. A
+       * timeout/reset/5xx after possible acceptance is AMBIGUOUS (quarantine),
+       * never a terminal or blind-retryable outcome.
+       */
+      readonly disposition: DeliveryDisposition;
+      /** Correlation id preserved across the failure for audit/quarantine. */
+      readonly correlationId: string;
+    };
 
 export interface TransportHealth {
   readonly status: 'AVAILABLE' | 'DEGRADED' | 'UNAVAILABLE';

@@ -5,7 +5,7 @@
 // reach the Compliance Core ONLY through the ARMA API Hub. This module defines
 // the seam and a deterministic in-memory double for tests and conformance.
 
-import type { GovernedRequest } from '@arma/compliance-core-client';
+import type { DeliveryDisposition, GovernedRequest } from '@arma/compliance-core-client';
 
 /**
  * A bounded Hub response. `ok:false` carries exactly one bounded denial code.
@@ -30,6 +30,12 @@ export type HubResponse =
       readonly code: string;
       readonly correlationId: string;
       readonly retryable?: boolean;
+      /**
+       * Explicit delivery disposition. A transport that cannot prove the request
+       * was rejected before acceptance reports AMBIGUOUS (quarantine), never a
+       * blind retry. Optional so scripted test transports stay simple.
+       */
+      readonly disposition?: DeliveryDisposition;
       /** Optional bounded, non-sensitive reason (e.g. a receipt failure reason). */
       readonly reason?: string;
     };

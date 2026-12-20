@@ -1,5 +1,6 @@
 {
   "status": "HEALTHY",
   "contractVersion": "1.0.0",
-  "killSwitchEngaged": false
+  "killSwitchEngaged": false,
+  "checkedAt": "1700000000000"
 }

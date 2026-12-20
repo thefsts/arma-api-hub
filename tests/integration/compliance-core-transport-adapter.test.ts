@@ -28,6 +28,7 @@ import {
   type CoreInvocationRequest,
   type CoreServiceEntrypoints,
   type CoreServiceInvoker,
+  type CoreServiceTransportConfig,
   type ReceiptVerificationConfig,
 } from '@arma/compliance-core-client';
 
@@ -120,18 +121,32 @@ function acceptingInvoker(calls?: CoreInvocationRequest[]): CoreServiceInvoker {
       return { ok: true, body: JSON.stringify(receiptFor(request.signed, request.governedBody)) };
     }
     if (request.kind === 'health') {
-      return { ok: true, body: JSON.stringify({ status: 'AVAILABLE', contractVersion: '1.0.0' }) };
+      return {
+        ok: true,
+        body: JSON.stringify({
+          status: 'AVAILABLE',
+          contractVersion: '1.0.0',
+          checkedAt: String(NOW),
+        }),
+      };
     }
-    return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0' }) };
+    return {
+      ok: true,
+      body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0', checkedAt: String(NOW) }),
+    };
   };
 }
+
+const DECLARED_CONTRACT = loadCoreServiceContract(CORE_DIR);
 
 function transportWith(invoker: CoreServiceInvoker, overrides: Partial<CoreEndpointContract> = {}) {
   return createCoreServiceTransport({
     endpoint: confirmedContract(overrides),
     invoker,
+    declaredContract: DECLARED_CONTRACT,
     entrypoints: ENTRYPOINTS,
     receiptVerification: RECEIPT_VERIFICATION,
+    now: () => NOW,
   });
 }
 
@@ -296,9 +311,11 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
     const transport = createCoreServiceTransport({
       endpoint: confirmedContract(),
       invoker,
+      declaredContract: DECLARED_CONTRACT,
       entrypoints: ENTRYPOINTS,
       receiptVerification: RECEIPT_VERIFICATION,
-      timeoutMs: 10,
+      timeoutMs: 100,
+      now: () => NOW,
     });
     const result = await transport.forward(envelope(), '{}');
     expect(result.ok).toBe(false);
@@ -519,10 +536,14 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
             status: 'AVAILABLE',
             contractVersion: '1.0.0',
             killSwitchEngaged: false,
+            checkedAt: String(NOW),
           }),
         };
       }
-      return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0' }) };
+      return {
+        ok: true,
+        body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0', checkedAt: String(NOW) }),
+      };
     };
     const transport = transportWith(invoker);
     const health = await transport.health();
@@ -537,10 +558,17 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
       if (request.kind === 'health') {
         return {
           ok: true,
-          body: JSON.stringify({ status: 'AVAILABLE', contractVersion: '2.0.0' }),
+          body: JSON.stringify({
+            status: 'AVAILABLE',
+            contractVersion: '2.0.0',
+            checkedAt: String(NOW),
+          }),
         };
       }
-      return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '2.0.0' }) };
+      return {
+        ok: true,
+        body: JSON.stringify({ status: 'READY', contractVersion: '2.0.0', checkedAt: String(NOW) }),
+      };
     };
     const health = await transportWith(invoker).health();
     expect(health.status).toBe('UNAVAILABLE');
@@ -552,10 +580,21 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
       if (request.kind === 'health') {
         return {
           ok: true,
-          body: JSON.stringify({ status: 'AVAILABLE', contractVersion: '1.0.0' }),
+          body: JSON.stringify({
+            status: 'AVAILABLE',
+            contractVersion: '1.0.0',
+            checkedAt: String(NOW),
+          }),
         };
       }
-      return { ok: true, body: JSON.stringify({ status: 'NOT_READY', contractVersion: '1.0.0' }) };
+      return {
+        ok: true,
+        body: JSON.stringify({
+          status: 'NOT_READY',
+          contractVersion: '1.0.0',
+          checkedAt: String(NOW),
+        }),
+      };
     };
     const health = await transportWith(invoker).health();
     expect(health.status).toBe('UNAVAILABLE');
@@ -570,10 +609,14 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
             status: 'AVAILABLE',
             contractVersion: '1.0.0',
             killSwitchEngaged: true,
+            checkedAt: String(NOW),
           }),
         };
       }
-      return { ok: true, body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0' }) };
+      return {
+        ok: true,
+        body: JSON.stringify({ status: 'READY', contractVersion: '1.0.0', checkedAt: String(NOW) }),
+      };
     };
     const health = await transportWith(invoker).health();
     expect(health.killSwitchEngaged).toBe(true);
@@ -590,6 +633,7 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
       createCoreServiceTransport({
         endpoint: confirmedContract({ confirmed: false }),
         invoker: vi.fn(async () => ({ ok: true as const, body: '{}' })),
+        declaredContract: DECLARED_CONTRACT,
         entrypoints: ENTRYPOINTS,
         receiptVerification: RECEIPT_VERIFICATION,
       }),
@@ -601,10 +645,329 @@ describe('createCoreServiceTransport — actual Convex service interface', () =>
       createCoreServiceTransport({
         endpoint: confirmedContract(),
         invoker: vi.fn(async () => ({ ok: true as const, body: '{}' })),
+        declaredContract: DECLARED_CONTRACT,
         entrypoints: ENTRYPOINTS,
         receiptVerification: { expectedIssuer: '', secret: '' },
       }),
     ).toThrowError(CoreEndpointContractError);
+  });
+});
+
+describe('createCoreServiceTransport — PM #1 trusted configuration binding', () => {
+  function expectContractError(fn: () => unknown, code: string): void {
+    try {
+      fn();
+    } catch (err) {
+      expect((err as CoreEndpointContractError).code).toBe(code);
+      return;
+    }
+    throw new Error(`expected CoreEndpointContractError ${code}`);
+  }
+
+  const baseConfig = (): CoreServiceTransportConfig => ({
+    endpoint: confirmedContract(),
+    invoker: vi.fn(async () => ({ ok: true as const, body: '{}' })),
+    declaredContract: DECLARED_CONTRACT,
+    entrypoints: ENTRYPOINTS,
+    receiptVerification: RECEIPT_VERIFICATION,
+    now: () => NOW,
+  });
+
+  it('requires the authoritative declared contract (trusted config, not caller assertion)', () => {
+    const config = baseConfig();
+    const { declaredContract: _omit, ...withoutDeclared } = config;
+    expectContractError(
+      () => createCoreServiceTransport(withoutDeclared as CoreServiceTransportConfig),
+      'CORE_DECLARED_CONTRACT_MISSING',
+    );
+  });
+
+  it('rejects an endpoint contractVersion that does not match the declared contract', () => {
+    expectContractError(
+      () =>
+        createCoreServiceTransport({
+          ...baseConfig(),
+          endpoint: confirmedContract({ contractVersion: '2.0.0' }),
+        }),
+      'CORE_CONTRACT_VERSION_UNSUPPORTED',
+    );
+  });
+
+  it('rejects an endpoint apiVersion not declared in supportedApiVersions', () => {
+    expectContractError(
+      () =>
+        createCoreServiceTransport({
+          ...baseConfig(),
+          endpoint: confirmedContract({ apiVersion: 'v2' }),
+        }),
+      'CORE_API_VERSION_UNSUPPORTED',
+    );
+  });
+
+  it('rejects a substituted invoker entrypoint (permitted entrypoints enforced)', () => {
+    expectContractError(
+      () =>
+        createCoreServiceTransport({
+          ...baseConfig(),
+          entrypoints: { ...ENTRYPOINTS, invoke: 'service.someOtherFunction' },
+        }),
+      'CORE_ENTRYPOINT_NOT_PERMITTED',
+    );
+  });
+
+  it('requires https for a non-DEVELOPMENT endpoint', () => {
+    expectContractError(
+      () =>
+        createCoreServiceTransport({
+          ...baseConfig(),
+          endpoint: confirmedContract({
+            environment: 'PRODUCTION',
+            baseUrl: 'http://core-prod.example.invalid',
+          }),
+        }),
+      'CORE_ENDPOINT_TLS_REQUIRED',
+    );
+  });
+
+  it('rejects an out-of-bounds timeoutMs', () => {
+    for (const timeoutMs of [10, 120_000, Number.NaN]) {
+      expectContractError(
+        () => createCoreServiceTransport({ ...baseConfig(), timeoutMs }),
+        'CORE_TIMEOUT_INVALID',
+      );
+    }
+  });
+
+  it('maps a wire apiVersion (1.1.0) to the declared Core apiVersion (v1) and forwards', async () => {
+    const calls: CoreInvocationRequest[] = [];
+    const transport = transportWith(acceptingInvoker(calls));
+    const signed = { ...envelope(), apiVersion: '1.1.0' };
+    const result = await transport.forward(signed, GOVERNED_BODY);
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('fails closed on a wire apiVersion with no declared mapping', async () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const transport = transportWith(invoker);
+    const signed = { ...envelope(), apiVersion: '9.9.9' };
+    const result = await transport.forward(signed, GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('UNSUPPORTED_VERSION');
+      expect(result.disposition).toBe('TERMINAL');
+    }
+    expect(invoker).not.toHaveBeenCalled();
+  });
+});
+
+describe('createCoreServiceTransport — PM #2 explicit disposition preservation', () => {
+  it('exposes disposition and correlationId at the top level of TransportResult', async () => {
+    const invoker = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+    const transport = transportWith(invoker);
+    const signed = envelope();
+    const result = await transport.forward(signed, GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.disposition).toBe('AMBIGUOUS');
+      expect(result.correlationId).toBe(signed.correlationId);
+      expect(result.retryable).toBe(false);
+      expect(result.error.context?.['idempotencyKey']).toBe(signed.idempotencyKey);
+      expect(result.error.context?.['correlationId']).toBe(signed.correlationId);
+    }
+  });
+
+  it('quarantines an accepted-then-timeout outcome: AMBIGUOUS, single dispatch, correlation preserved', async () => {
+    // The invoker accepts the request but answers after the transport timeout.
+    let dispatches = 0;
+    const invoker: CoreServiceInvoker = (request) => {
+      dispatches += 1;
+      const accepted = JSON.stringify(receiptFor(request.signed, request.governedBody));
+      return new Promise((resolve) => {
+        setTimeout(() => resolve({ ok: true, body: accepted }), 250);
+      });
+    };
+    const transport = createCoreServiceTransport({
+      endpoint: confirmedContract(),
+      invoker,
+      declaredContract: DECLARED_CONTRACT,
+      entrypoints: ENTRYPOINTS,
+      receiptVerification: RECEIPT_VERIFICATION,
+      timeoutMs: 100,
+      now: () => NOW,
+    });
+    const signed = envelope();
+    const result = await transport.forward(signed, GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('CORE_TIMEOUT');
+      expect(result.disposition).toBe('AMBIGUOUS');
+      expect(result.retryable).toBe(false);
+      expect(result.correlationId).toBe(signed.correlationId);
+      expect(result.error.context?.['idempotencyKey']).toBe(signed.idempotencyKey);
+    }
+    // Exactly one dispatch: the transport never re-sends an ambiguous request.
+    expect(dispatches).toBe(1);
+  });
+
+  it('quarantines a reset after acceptance: AMBIGUOUS, no duplicate dispatch', async () => {
+    let dispatches = 0;
+    const invoker: CoreServiceInvoker = async () => {
+      dispatches += 1;
+      throw new Error('ECONNRESET');
+    };
+    const transport = transportWith(invoker);
+    const signed = envelope();
+    const result = await transport.forward(signed, GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.disposition).toBe('AMBIGUOUS');
+      expect(result.retryable).toBe(false);
+      expect(result.correlationId).toBe(signed.correlationId);
+      expect(result.error.context?.['idempotencyKey']).toBe(signed.idempotencyKey);
+    }
+    expect(dispatches).toBe(1);
+  });
+
+  it('quarantines a 5xx after acceptance: AMBIGUOUS, never blind-retry', async () => {
+    const invoker = vi.fn(async () => ({
+      ok: false as const,
+      code: 'DEPENDENCY_UNAVAILABLE',
+      httpStatus: 500,
+    }));
+    const transport = transportWith(invoker);
+    const result = await transport.forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.disposition).toBe('AMBIGUOUS');
+      expect(result.retryable).toBe(false);
+      expect(result.error.context?.['httpStatus']).toBe(500);
+    }
+  });
+
+  it('preserves HELD for a governance hold (INTEGRATION_INACTIVE)', async () => {
+    const invoker = vi.fn(async () => ({
+      ok: false as const,
+      code: 'INTEGRATION_INACTIVE',
+      httpStatus: 403,
+    }));
+    const transport = transportWith(invoker);
+    const result = await transport.forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('INTEGRATION_INACTIVE');
+      expect(result.disposition).toBe('HELD');
+      expect(result.retryable).toBe(false);
+    }
+  });
+
+  it('collapses an unknown failure code to a bounded INTERNAL_FAILURE (no untrusted text)', async () => {
+    const invoker = vi.fn(async () => ({
+      ok: false as const,
+      code: 'SOME_UNTRUSTED_UPSTREAM_TEXT <script>',
+      httpStatus: 502,
+    }));
+    const transport = transportWith(invoker);
+    const result = await transport.forward(envelope(), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('INTERNAL_FAILURE');
+      expect(result.error.message).not.toContain('SOME_UNTRUSTED');
+      expect(result.error.message).not.toContain('<script>');
+      expect(result.error.context?.['unknownCode']).toBe(true);
+      expect(result.disposition).toBe('AMBIGUOUS');
+    }
+  });
+});
+
+describe('createCoreServiceTransport — PM #3 health freshness and unknown states', () => {
+  function healthInvoker(
+    healthBody: Record<string, unknown>,
+    readinessBody: Record<string, unknown> = {
+      status: 'READY',
+      contractVersion: '1.0.0',
+      checkedAt: String(NOW),
+    },
+  ): CoreServiceInvoker {
+    return async (request) =>
+      request.kind === 'health'
+        ? { ok: true, body: JSON.stringify(healthBody) }
+        : { ok: true, body: JSON.stringify(readinessBody) };
+  }
+
+  it('reports UNAVAILABLE when the health observation has no timestamp', async () => {
+    const transport = transportWith(
+      healthInvoker({ status: 'AVAILABLE', contractVersion: '1.0.0' }),
+    );
+    const health = await transport.health();
+    expect(health.status).toBe('UNAVAILABLE');
+    expect(health.contractVersion).toBeNull();
+  });
+
+  it('reports UNAVAILABLE when the health observation is stale', async () => {
+    const stale = NOW - 10 * 60 * 1000;
+    const transport = transportWith(
+      healthInvoker({
+        status: 'AVAILABLE',
+        contractVersion: '1.0.0',
+        checkedAt: String(stale),
+      }),
+    );
+    const health = await transport.health();
+    expect(health.status).toBe('UNAVAILABLE');
+  });
+
+  it('reports UNAVAILABLE when the health observation is future-dated beyond skew', async () => {
+    const future = NOW + 5 * 60 * 1000;
+    const transport = transportWith(
+      healthInvoker({
+        status: 'AVAILABLE',
+        contractVersion: '1.0.0',
+        checkedAt: String(future),
+      }),
+    );
+    const health = await transport.health();
+    expect(health.status).toBe('UNAVAILABLE');
+  });
+
+  it('reports UNAVAILABLE when the kill switch is engaged', async () => {
+    const transport = transportWith(
+      healthInvoker({
+        status: 'AVAILABLE',
+        contractVersion: '1.0.0',
+        killSwitchEngaged: true,
+        checkedAt: String(NOW),
+      }),
+    );
+    const health = await transport.health();
+    expect(health.status).toBe('UNAVAILABLE');
+    expect(health.killSwitchEngaged).toBe(true);
+  });
+
+  it('keeps an unknown health status unknown (never AVAILABLE)', async () => {
+    const transport = transportWith(
+      healthInvoker({
+        status: 'MYSTERY_STATE',
+        contractVersion: '1.0.0',
+        checkedAt: String(NOW),
+      }),
+    );
+    const health = await transport.health();
+    expect(health.status).toBe('UNAVAILABLE');
+  });
+
+  it('reports DEGRADED when the readiness observation is stale', async () => {
+    const stale = NOW - 10 * 60 * 1000;
+    const transport = transportWith(
+      healthInvoker(
+        { status: 'AVAILABLE', contractVersion: '1.0.0', checkedAt: String(NOW) },
+        { status: 'READY', contractVersion: '1.0.0', checkedAt: String(stale) },
+      ),
+    );
+    const health = await transport.health();
+    expect(health.status).toBe('DEGRADED');
   });
 });
 

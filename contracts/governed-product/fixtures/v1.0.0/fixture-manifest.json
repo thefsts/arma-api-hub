@@ -47,6 +47,30 @@
     {
       "file": "core-readiness.not-ready.json",
       "kind": "CORE_READINESS"
+    },
+    {
+      "file": "core-receipt.accepted.json",
+      "kind": "CORE_SIGNED_RECEIPT",
+      "status": "ACCEPTED"
+    },
+    {
+      "file": "core-receipt.rejected.json",
+      "kind": "CORE_SIGNED_RECEIPT",
+      "status": "REJECTED"
     }
-  ]
+  ],
+  "coreVerification": {
+    "algorithm": "HMAC-SHA256",
+    "issuer": "arma-compliance-core",
+    "keyId": "core-fixture-key-0001",
+    "secret": "test-only-synthetic-core-fixture-secret",
+    "note": "Test-only synthetic secret for the Hub worker -> Compliance Core boundary. Never use in production."
+  },
+  "coreBinding": {
+    "requestId": "req-core-fixture-000001",
+    "correlationId": "corr-core-fixture-0001",
+    "governedBody": "{\"operation\":\"evidence.read\",\"subject\":\"SYNTH-CORE-FIXTURE\"}",
+    "receivedBodyHash": "3c102a5266c549dd1caf701e1492491d889ba25ba353231a199f1d871a0a5a02",
+    "acceptedAt": "1700000000000"
+  }
 }

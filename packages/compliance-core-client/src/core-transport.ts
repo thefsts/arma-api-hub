@@ -59,6 +59,7 @@ import { signedReceiptSchema } from '@arma/contracts';
 import type { ApiError, SignedReceipt } from '@arma/contracts';
 import type {
   ComplianceCoreTransport,
+  DeliveryDisposition,
   GovernedRequest,
   TransportHealth,
   TransportResult,
@@ -84,6 +85,7 @@ interface RawCoreServiceContract {
   readonly contractVersion: string;
   readonly supportedApiVersions: readonly string[];
   readonly defaultApiVersion: string;
+  readonly wireToCoreVersion: Readonly<Record<string, string>>;
   readonly entrypoints: CoreServiceEntrypoints;
   readonly counts: {
     readonly operations: number;
@@ -95,6 +97,7 @@ interface RawCoreServiceContract {
 }
 
 export const CORE_SERVICE_CONTRACT_RELATIVE_PATH = 'registry/service/contract.json';
+export const CORE_FAILURE_TAXONOMY_RELATIVE_PATH = 'registry/service/failure-taxonomy.json';
 
 export interface CoreServiceContract {
   readonly handoffId: string;
@@ -102,6 +105,8 @@ export interface CoreServiceContract {
   readonly contractVersion: string;
   readonly supportedApiVersions: readonly string[];
   readonly defaultApiVersion: string;
+  /** Wire (envelope) apiVersion -> Core governed apiVersion mapping. */
+  readonly wireToCoreVersion: Readonly<Record<string, string>>;
   readonly entrypoints: CoreServiceEntrypoints;
   readonly counts: RawCoreServiceContract['counts'];
 }
@@ -117,9 +122,90 @@ export function loadCoreServiceContract(dir: string): CoreServiceContract {
     contractVersion: raw.contractVersion,
     supportedApiVersions: Object.freeze([...raw.supportedApiVersions]),
     defaultApiVersion: raw.defaultApiVersion,
+    wireToCoreVersion: Object.freeze({ ...raw.wireToCoreVersion }),
     entrypoints: Object.freeze({ ...raw.entrypoints }),
     counts: Object.freeze({ ...raw.counts }),
   });
+}
+
+/**
+ * Closed set of Core failure codes, verbatim from the vendored
+ * `registry/service/failure-taxonomy.json`. An outcome code that is NOT in this
+ * set is never echoed back to a caller: it collapses to a bounded safe failure.
+ * (A drift test asserts this list matches the vendored taxonomy.)
+ */
+export const CORE_FAILURE_CODES = Object.freeze([
+  'AUTHENTICATION_FAILED',
+  'AUTHORIZATION_DENIED',
+  'TENANT_DENIED',
+  'PRODUCT_DENIED',
+  'ENVIRONMENT_DENIED',
+  'SCOPE_DENIED',
+  'INTEGRATION_INACTIVE',
+  'REPLAY_DENIED',
+  'STALE_REQUEST',
+  'INTEGRITY_FAILED',
+  'IDEMPOTENCY_CONFLICT',
+  'RATE_LIMITED',
+  'UNSUPPORTED_VERSION',
+  'UNKNOWN_OPERATION',
+  'VALIDATION_FAILED',
+  'DEPENDENCY_UNAVAILABLE',
+  'INTERNAL_FAILURE',
+  'NOT_FOUND',
+] as const);
+
+export type CoreFailureCode = (typeof CORE_FAILURE_CODES)[number];
+
+export function isKnownCoreFailureCode(code: string): code is CoreFailureCode {
+  return (CORE_FAILURE_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * Core failure codes that represent a governance hold rather than a terminal
+ * rejection: the integration is not active, so work is preserved (HELD) and
+ * does not consume retry budget. Never flattened to TERMINAL.
+ */
+export const CORE_HELD_FAILURE_CODES = Object.freeze(['INTEGRATION_INACTIVE'] as const);
+
+export function isCoreHeldFailureCode(code: string): boolean {
+  return (CORE_HELD_FAILURE_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * Resolve a wire (envelope) apiVersion to the Core governed apiVersion using
+ * the vendored contract's declared mapping. Unsupported versions fail closed
+ * (return null) — no silent downgrade or implicit upgrade.
+ */
+export function resolveCoreApiVersion(
+  wireApiVersion: string,
+  contract: Pick<CoreServiceContract, 'supportedApiVersions' | 'wireToCoreVersion'>,
+): string | null {
+  if (contract.supportedApiVersions.includes(wireApiVersion)) return wireApiVersion;
+  const mapped = contract.wireToCoreVersion[wireApiVersion];
+  if (typeof mapped === 'string' && contract.supportedApiVersions.includes(mapped)) {
+    return mapped;
+  }
+  return null;
+}
+
+/**
+ * Validate that the configured invoker entrypoints are EXACTLY the Core's
+ * declared Convex service functions. A caller cannot substitute an arbitrary
+ * entrypoint; an unpermitted entrypoint fails closed at construction.
+ */
+export function assertCoreEntrypointsPermitted(
+  configured: CoreServiceEntrypoints,
+  declared: CoreServiceEntrypoints,
+): void {
+  for (const key of Object.keys(declared) as Array<keyof CoreServiceEntrypoints>) {
+    if (configured[key] !== declared[key]) {
+      throw new CoreEndpointContractError(
+        'CORE_ENTRYPOINT_NOT_PERMITTED',
+        `Compliance Core invoker entrypoint "${key}" is not the declared service entrypoint`,
+      );
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +312,14 @@ function isAbsoluteHttpUrl(value: string): boolean {
   }
 }
 
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Fail-closed validation of the runtime endpoint contract.
  *
@@ -250,6 +344,14 @@ export function assertCoreEndpointContract(contract: CoreEndpointContract): void
     throw new CoreEndpointContractError(
       'CORE_ENDPOINT_INVALID',
       'Compliance Core baseUrl must be an absolute http(s) URL',
+    );
+  }
+  // PM correction #1: enforce an approved TLS destination. Only DEVELOPMENT may
+  // use plain http; PREVIEW and PRODUCTION must be https.
+  if (contract.environment !== 'DEVELOPMENT' && !isHttpsUrl(contract.baseUrl)) {
+    throw new CoreEndpointContractError(
+      'CORE_ENDPOINT_TLS_REQUIRED',
+      `Compliance Core baseUrl must use https in ${contract.environment}`,
     );
   }
   if (!SUPPORTED_CORE_CONTRACT_VERSIONS.includes(contract.contractVersion as never)) {
@@ -497,10 +599,10 @@ export function verifySignedReceipt(
 }
 
 // ---------------------------------------------------------------------------
-// Delivery disposition — preserved in the bounded ApiError.context so an
-// AMBIGUOUS or HELD outcome is never flattened into a blind retry.
+// Delivery disposition (imported from ./index.js) is preserved BOTH as an
+// explicit top-level field on TransportResult AND in ApiError.context so an
+// AMBIGUOUS or HELD outcome is never flattened into a blind retry or terminal.
 // ---------------------------------------------------------------------------
-export type DeliveryDisposition = 'CLEAN_RETRYABLE' | 'AMBIGUOUS' | 'TERMINAL' | 'HELD';
 
 // ---------------------------------------------------------------------------
 // The injected invoker seam — the ONLY way the Hub reaches the Core.
@@ -549,6 +651,13 @@ export type CoreServiceInvoker = (request: CoreInvocationRequest) => Promise<Cor
 export interface CoreServiceTransportConfig {
   readonly endpoint: CoreEndpointContract;
   readonly invoker: CoreServiceInvoker;
+  /**
+   * The authoritative Core service contract (from `loadCoreServiceContract`).
+   * Trusted configuration: the transport validates the endpoint's contract/api
+   * version, the wire->Core version mapping, and the permitted invoker
+   * entrypoints against it. Never derived from a caller request.
+   */
+  readonly declaredContract: CoreServiceContract;
   readonly entrypoints: CoreServiceEntrypoints;
   /**
    * Receipt verification material. REQUIRED: a successful outcome that cannot
@@ -556,9 +665,18 @@ export interface CoreServiceTransportConfig {
    */
   readonly receiptVerification: ReceiptVerificationConfig;
   readonly timeoutMs?: number;
+  /**
+   * Maximum age of a health/readiness probe observation before it is treated
+   * as UNKNOWN (not available). Defaults to 5 minutes.
+   */
+  readonly healthMaxAgeMs?: number;
+  /** Clock injection for deterministic health-freshness tests. */
+  readonly now?: () => number;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MIN_TIMEOUT_MS = 100;
+const MAX_TIMEOUT_MS = 60_000;
 const API_ERROR_SCHEMA_VERSION = '1.0.0';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => never): Promise<T> {
@@ -577,29 +695,43 @@ function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => never)
   });
 }
 
-function boundedFailure(
-  code: string,
-  errorClass: ApiError['errorClass'],
-  requestId: string,
-  retryable: boolean,
-  message: string,
-  disposition?: DeliveryDisposition,
-  extraContext?: Record<string, string | number | boolean | null>,
-): TransportResult {
+interface BoundedFailureInput {
+  readonly code: string;
+  readonly errorClass: ApiError['errorClass'];
+  readonly requestId: string;
+  readonly correlationId: string;
+  readonly retryable: boolean;
+  readonly message: string;
+  readonly disposition: DeliveryDisposition;
+  readonly idempotencyKey?: string;
+  readonly extraContext?: Record<string, string | number | boolean | null>;
+}
+
+function boundedFailure(input: BoundedFailureInput): TransportResult {
   const context: Record<string, string | number | boolean | null> = {
-    ...(disposition ? { disposition } : {}),
-    ...(extraContext ?? {}),
+    disposition: input.disposition,
+    correlationId: input.correlationId,
+    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+    ...(input.extraContext ?? {}),
   };
   const error: ApiError = {
     schemaVersion: API_ERROR_SCHEMA_VERSION,
-    error: code,
-    errorClass,
-    message,
-    requestId,
-    retryable,
-    ...(Object.keys(context).length > 0 ? { context } : {}),
+    error: input.code,
+    errorClass: input.errorClass,
+    message: input.message,
+    requestId: input.requestId,
+    retryable: input.retryable,
+    context,
   };
-  return { ok: false, retryable, error };
+  // Explicit top-level disposition (PM correction #2) so a worker never has to
+  // dig into ApiError.context and never treats AMBIGUOUS/HELD as terminal.
+  return {
+    ok: false,
+    retryable: input.retryable,
+    error,
+    disposition: input.disposition,
+    correlationId: input.correlationId,
+  };
 }
 
 interface ParsedProbe {
@@ -607,13 +739,31 @@ interface ParsedProbe {
   readonly status: string | null;
   readonly killSwitchEngaged: boolean;
   readonly contractVersion: string | null;
+  readonly checkedAt: number | null;
+}
+
+const EMPTY_PROBE: ParsedProbe = Object.freeze({
+  parsed: false,
+  status: null,
+  killSwitchEngaged: false,
+  contractVersion: null,
+  checkedAt: null,
+});
+
+function parseProbeTimestamp(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
 }
 
 function parseProbeBody(body: string): ParsedProbe {
   try {
     const obj = JSON.parse(body) as unknown;
     if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
-      return { parsed: false, status: null, killSwitchEngaged: false, contractVersion: null };
+      return EMPTY_PROBE;
     }
     const record = obj as Record<string, unknown>;
     return {
@@ -622,10 +772,24 @@ function parseProbeBody(body: string): ParsedProbe {
       killSwitchEngaged: record['killSwitchEngaged'] === true,
       contractVersion:
         typeof record['contractVersion'] === 'string' ? record['contractVersion'] : null,
+      checkedAt: parseProbeTimestamp(record['checkedAt'] ?? record['observedAt']),
     };
   } catch {
-    return { parsed: false, status: null, killSwitchEngaged: false, contractVersion: null };
+    return EMPTY_PROBE;
   }
+}
+
+const CORE_HEALTH_MAX_AGE_MS = 5 * 60 * 1000;
+const CORE_HEALTH_FUTURE_SKEW_MS = 30 * 1000;
+
+function isFreshProbe(
+  probe: ParsedProbe,
+  nowMs: number,
+  maxAgeMs: number = CORE_HEALTH_MAX_AGE_MS,
+): boolean {
+  if (probe.checkedAt === null) return false;
+  const age = nowMs - probe.checkedAt;
+  return age <= maxAgeMs && age >= -CORE_HEALTH_FUTURE_SKEW_MS;
 }
 
 /**
@@ -645,6 +809,43 @@ export function createCoreServiceTransport(
 ): ComplianceCoreTransport {
   assertCoreEndpointContract(config.endpoint);
   if (
+    !config.declaredContract ||
+    typeof config.declaredContract.contractVersion !== 'string' ||
+    !Array.isArray(config.declaredContract.supportedApiVersions)
+  ) {
+    throw new CoreEndpointContractError(
+      'CORE_DECLARED_CONTRACT_MISSING',
+      'Compliance Core transport requires the authoritative declared service contract',
+    );
+  }
+  // The endpoint must serve the declared contract version and a supported Core
+  // apiVersion, and the wire->Core mapping must resolve to the endpoint version.
+  if (config.endpoint.contractVersion !== config.declaredContract.contractVersion) {
+    throw new CoreEndpointContractError(
+      'CORE_CONTRACT_VERSION_UNSUPPORTED',
+      'Compliance Core endpoint contractVersion does not match the declared service contract',
+    );
+  }
+  if (!config.declaredContract.supportedApiVersions.includes(config.endpoint.apiVersion)) {
+    throw new CoreEndpointContractError(
+      'CORE_API_VERSION_UNSUPPORTED',
+      'Compliance Core endpoint apiVersion is not declared by the service contract',
+    );
+  }
+  if (
+    !config.declaredContract.supportedApiVersions.includes(
+      config.declaredContract.defaultApiVersion,
+    )
+  ) {
+    throw new CoreEndpointContractError(
+      'CORE_API_VERSION_UNSUPPORTED',
+      'Compliance Core declared defaultApiVersion is not in supportedApiVersions',
+    );
+  }
+  // PM correction #1: the permitted invoker entrypoint must be the declared
+  // Convex service function. A caller cannot substitute an arbitrary entrypoint.
+  assertCoreEntrypointsPermitted(config.entrypoints, config.declaredContract.entrypoints);
+  if (
     !config.receiptVerification ||
     config.receiptVerification.expectedIssuer.trim().length === 0 ||
     config.receiptVerification.secret.length === 0
@@ -655,50 +856,76 @@ export function createCoreServiceTransport(
     );
   }
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new CoreEndpointContractError(
+      'CORE_TIMEOUT_INVALID',
+      `Compliance Core transport timeoutMs must be between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}`,
+    );
+  }
   const verification = config.receiptVerification;
+  const healthMaxAgeMs = config.healthMaxAgeMs ?? CORE_HEALTH_MAX_AGE_MS;
+  if (!Number.isFinite(healthMaxAgeMs) || healthMaxAgeMs <= 0) {
+    throw new CoreEndpointContractError(
+      'CORE_HEALTH_MAX_AGE_INVALID',
+      'Compliance Core transport healthMaxAgeMs must be a positive finite number',
+    );
+  }
+  const now = config.now ?? (() => Date.now());
 
   return {
     async forward(signed: GovernedRequest, governedBody: string): Promise<TransportResult> {
       const structural = validateGovernedEnvelope(signed);
       if (!structural.ok) {
-        return boundedFailure(
-          'VALIDATION_FAILED',
-          'INPUT',
-          signed.requestId,
-          false,
-          'Governed envelope failed local structural validation; not forwarded',
-          'TERMINAL',
-        );
+        return boundedFailure({
+          code: 'VALIDATION_FAILED',
+          errorClass: 'INPUT',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message: 'Governed envelope failed local structural validation; not forwarded',
+          disposition: 'TERMINAL',
+        });
       }
       if (signed.serviceIdentityId !== config.endpoint.serviceIdentityId) {
-        return boundedFailure(
-          'AUTHENTICATION_FAILED',
-          'AUTHENTICATION',
-          signed.requestId,
-          false,
-          'Governed envelope service identity does not match the confirmed Core endpoint identity',
-          'TERMINAL',
-        );
+        return boundedFailure({
+          code: 'AUTHENTICATION_FAILED',
+          errorClass: 'AUTHENTICATION',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message:
+            'Governed envelope service identity does not match the confirmed Core endpoint identity',
+          disposition: 'TERMINAL',
+        });
       }
       if (signed.environment !== config.endpoint.environment) {
-        return boundedFailure(
-          'ENVIRONMENT_DENIED',
-          'AUTHORIZATION',
-          signed.requestId,
-          false,
-          'Governed envelope environment does not match the confirmed Core endpoint environment',
-          'TERMINAL',
-        );
+        return boundedFailure({
+          code: 'ENVIRONMENT_DENIED',
+          errorClass: 'AUTHORIZATION',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message:
+            'Governed envelope environment does not match the confirmed Core endpoint environment',
+          disposition: 'TERMINAL',
+        });
       }
-      if (signed.apiVersion !== config.endpoint.apiVersion) {
-        return boundedFailure(
-          'UNSUPPORTED_VERSION',
-          'VERSION',
-          signed.requestId,
-          false,
-          'Governed envelope apiVersion is not compatible with the confirmed Core endpoint',
-          'TERMINAL',
-        );
+      const coreApiVersion = resolveCoreApiVersion(signed.apiVersion, config.declaredContract);
+      if (coreApiVersion === null || coreApiVersion !== config.endpoint.apiVersion) {
+        return boundedFailure({
+          code: 'UNSUPPORTED_VERSION',
+          errorClass: 'VERSION',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message:
+            'Governed envelope apiVersion does not map to the confirmed Core endpoint apiVersion',
+          disposition: 'TERMINAL',
+        });
       }
 
       let outcome: CoreInvocationOutcome;
@@ -723,55 +950,71 @@ export function createCoreServiceTransport(
         const message = error instanceof Error ? error.message : '';
         if (message === 'CORE_TIMEOUT') {
           // The remote may have accepted the request. Never blindly retry.
-          return boundedFailure(
-            'CORE_TIMEOUT',
-            'TRANSPORT',
-            signed.requestId,
-            false,
-            'Compliance Core invocation timed out (outcome ambiguous)',
-            'AMBIGUOUS',
-            { cause: 'TIMEOUT' },
-          );
+          return boundedFailure({
+            code: 'CORE_TIMEOUT',
+            errorClass: 'TRANSPORT',
+            requestId: signed.requestId,
+            correlationId: signed.correlationId,
+            idempotencyKey: signed.idempotencyKey,
+            retryable: false,
+            message: 'Compliance Core invocation timed out (outcome ambiguous)',
+            disposition: 'AMBIGUOUS',
+            extraContext: { cause: 'TIMEOUT' },
+          });
         }
-        return boundedFailure(
-          'DEPENDENCY_UNAVAILABLE',
-          'UNAVAILABLE',
-          signed.requestId,
-          false,
-          'Compliance Core invocation failed before a bounded outcome was received (outcome ambiguous)',
-          'AMBIGUOUS',
-          { cause: 'INVOKER_THREW' },
-        );
+        return boundedFailure({
+          code: 'DEPENDENCY_UNAVAILABLE',
+          errorClass: 'UNAVAILABLE',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message:
+            'Compliance Core invocation failed before a bounded outcome was received (outcome ambiguous)',
+          disposition: 'AMBIGUOUS',
+          extraContext: { cause: 'INVOKER_THREW' },
+        });
       }
 
       if (!outcome.ok) {
         const status = outcome.httpStatus ?? 0;
-        // 429 is a clean, unexecuted retry. 5xx is uncertain execution and is
-        // preserved as AMBIGUOUS (never blindly retried). 4xx is terminal.
+        const knownCode = isKnownCoreFailureCode(outcome.code);
+        // Unknown/untrusted codes are never echoed back to a caller; collapse
+        // to the contract's bounded fallback (INTERNAL_FAILURE).
+        const code = knownCode ? outcome.code : 'INTERNAL_FAILURE';
         let disposition: DeliveryDisposition;
         let retryable: boolean;
-        if (status === 429) {
+        if (knownCode && isCoreHeldFailureCode(code)) {
+          // Governance hold: preserve work, do not retry, do not dead-letter.
+          disposition = 'HELD';
+          retryable = false;
+        } else if (knownCode && status === 429) {
+          // 429 is demonstrably pre-acceptance: safe to retry.
           disposition = 'CLEAN_RETRYABLE';
           retryable = true;
-        } else if (status >= 500) {
-          disposition = 'AMBIGUOUS';
-          retryable = false;
-        } else if (status >= 400) {
+        } else if (status >= 400 && status < 500) {
+          // 4xx: rejected before acceptance; terminal.
           disposition = 'TERMINAL';
           retryable = false;
         } else {
+          // 5xx, unknown status, or an unknown code: the remote may have
+          // accepted the request. Quarantine as AMBIGUOUS; never blind-retry.
           disposition = 'AMBIGUOUS';
           retryable = false;
         }
-        return boundedFailure(
-          outcome.code,
-          'DOWNSTREAM',
-          signed.requestId,
+        return boundedFailure({
+          code,
+          errorClass: 'DOWNSTREAM',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
           retryable,
-          `Compliance Core returned a bounded failure (${outcome.code})`,
+          message: knownCode
+            ? `Compliance Core returned a bounded failure (${code})`
+            : 'Compliance Core returned an unknown failure code; collapsed to a bounded safe failure',
           disposition,
-          { httpStatus: status },
-        );
+          extraContext: { httpStatus: status, ...(knownCode ? {} : { unknownCode: true }) },
+        });
       }
 
       // A successful outcome MUST be a verifiable signed receipt bound to the
@@ -786,28 +1029,32 @@ export function createCoreServiceTransport(
         verification,
       );
       if (!verificationResult.ok) {
-        return boundedFailure(
-          verificationResult.code,
-          'DOWNSTREAM',
-          signed.requestId,
-          false,
-          'Compliance Core returned a successful outcome that failed receipt verification',
-          'AMBIGUOUS',
-          { reason: verificationResult.reason },
-        );
+        return boundedFailure({
+          code: verificationResult.code,
+          errorClass: 'DOWNSTREAM',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message: 'Compliance Core returned a successful outcome that failed receipt verification',
+          disposition: 'AMBIGUOUS',
+          extraContext: { reason: verificationResult.reason },
+        });
       }
 
       const receipt = verificationResult.receipt;
       if (receipt.status === 'REJECTED' || receipt.status === 'DEAD_LETTERED') {
-        return boundedFailure(
-          receipt.reasonCode ?? 'VALIDATION_FAILED',
-          'DOWNSTREAM',
-          signed.requestId,
-          false,
-          `Compliance Core rejected the governed request (${receipt.status})`,
-          'TERMINAL',
-          { receiptId: receipt.receiptId, receiptStatus: receipt.status },
-        );
+        return boundedFailure({
+          code: receipt.reasonCode ?? 'VALIDATION_FAILED',
+          errorClass: 'DOWNSTREAM',
+          requestId: signed.requestId,
+          correlationId: signed.correlationId,
+          idempotencyKey: signed.idempotencyKey,
+          retryable: false,
+          message: `Compliance Core rejected the governed request (${receipt.status})`,
+          disposition: 'TERMINAL',
+          extraContext: { receiptId: receipt.receiptId, receiptStatus: receipt.status },
+        });
       }
 
       // ACCEPTED or DUPLICATE: the Core accepted the request for processing.
@@ -841,6 +1088,23 @@ export function createCoreServiceTransport(
         const health = parseProbeBody(healthOutcome.body);
         if (!health.parsed) {
           return { status: 'UNAVAILABLE', killSwitchEngaged: false, contractVersion: null };
+        }
+        // PM correction #3: a probe observation without a timestamp, or one
+        // that is stale/future-dated, is UNKNOWN — never reported as available.
+        if (!isFreshProbe(health, now(), healthMaxAgeMs)) {
+          return {
+            status: 'UNAVAILABLE',
+            killSwitchEngaged: health.killSwitchEngaged,
+            contractVersion: null,
+          };
+        }
+        // Kill-switch engaged is an explicit operational stop: not available.
+        if (health.killSwitchEngaged) {
+          return {
+            status: 'UNAVAILABLE',
+            killSwitchEngaged: true,
+            contractVersion: health.contractVersion,
+          };
         }
         if (
           health.contractVersion !== null &&
@@ -904,6 +1168,22 @@ export function createCoreServiceTransport(
         ) {
           return { status: 'UNAVAILABLE', killSwitchEngaged, contractVersion: null };
         }
+        if (killSwitchEngaged) {
+          return {
+            status: 'UNAVAILABLE',
+            killSwitchEngaged: true,
+            contractVersion: config.endpoint.contractVersion,
+          };
+        }
+        // Readiness must also be a fresh, validated observation. A missing or
+        // stale readiness timestamp is UNKNOWN — degraded, never READY.
+        if (readiness.parsed && !isFreshProbe(readiness, now(), healthMaxAgeMs)) {
+          return {
+            status: 'DEGRADED',
+            killSwitchEngaged,
+            contractVersion: config.endpoint.contractVersion,
+          };
+        }
         if (
           readiness.status === 'NOT_READY' ||
           readiness.status === 'UNHEALTHY' ||
@@ -939,18 +1219,20 @@ export function createCoreServiceTransport(
  * surface. It never guesses an endpoint and never fabricates success.
  */
 export function createUnconfirmedCoreTransport(reason: string): ComplianceCoreTransport {
-  const failure = (requestId: string): TransportResult =>
-    boundedFailure(
-      'DEPENDENCY_UNAVAILABLE',
-      'UNAVAILABLE',
-      requestId,
-      false,
-      `Compliance Core endpoint contract unconfirmed: ${reason}`,
-      'TERMINAL',
-    );
+  const failure = (signed: GovernedRequest): TransportResult =>
+    boundedFailure({
+      code: 'DEPENDENCY_UNAVAILABLE',
+      errorClass: 'UNAVAILABLE',
+      requestId: signed.requestId,
+      correlationId: signed.correlationId,
+      idempotencyKey: signed.idempotencyKey,
+      retryable: false,
+      message: `Compliance Core endpoint contract unconfirmed: ${reason}`,
+      disposition: 'TERMINAL',
+    });
   return {
     async forward(signed: GovernedRequest): Promise<TransportResult> {
-      return failure(signed.requestId);
+      return failure(signed);
     },
     async health(): Promise<TransportHealth> {
       return { status: 'UNAVAILABLE', killSwitchEngaged: true, contractVersion: null };

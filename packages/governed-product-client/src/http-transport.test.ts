@@ -160,6 +160,17 @@ describe('assertHubEndpointContract — fail closed', () => {
       expect((err as HubEndpointContractError).code).toBe('HUB_ENDPOINT_INVALID');
     }
   });
+
+  it('requires https for a non-DEVELOPMENT endpoint (PM #1)', () => {
+    try {
+      assertHubEndpointContract(
+        contract({ environment: 'PRODUCTION', baseUrl: 'http://hub-prod.example.invalid' }),
+      );
+      throw new Error('expected throw');
+    } catch (err) {
+      expect((err as HubEndpointContractError).code).toBe('HUB_ENDPOINT_TLS_REQUIRED');
+    }
+  });
 });
 
 describe('createHttpHubTransport — bounded egress', () => {
@@ -223,16 +234,18 @@ describe('createHttpHubTransport — bounded egress', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('maps HTTP status to bounded codes', async () => {
-    const cases: Array<[number, string, boolean]> = [
-      [401, 'AUTHENTICATION_FAILED', false],
-      [403, 'AUTHORIZATION_DENIED', false],
-      [409, 'IDEMPOTENCY_CONFLICT', false],
-      [429, 'RATE_LIMITED', true],
-      [503, 'DEPENDENCY_UNAVAILABLE', true],
-      [400, 'VALIDATION_FAILED', false],
+  it('maps HTTP status to bounded codes and explicit dispositions (PM #2)', async () => {
+    const cases: Array<[number, string, boolean, string]> = [
+      [401, 'AUTHENTICATION_FAILED', false, 'TERMINAL'],
+      [403, 'AUTHORIZATION_DENIED', false, 'TERMINAL'],
+      [409, 'IDEMPOTENCY_CONFLICT', false, 'TERMINAL'],
+      [429, 'RATE_LIMITED', true, 'CLEAN_RETRYABLE'],
+      // 5xx may have happened after acceptance: AMBIGUOUS, never blind-retry.
+      [503, 'DEPENDENCY_UNAVAILABLE', false, 'AMBIGUOUS'],
+      [500, 'DEPENDENCY_UNAVAILABLE', false, 'AMBIGUOUS'],
+      [400, 'VALIDATION_FAILED', false, 'TERMINAL'],
     ];
-    for (const [status, code, retryable] of cases) {
+    for (const [status, code, retryable, disposition] of cases) {
       const transport = createHttpHubTransport({
         endpoint: contract(),
         fetchImpl: async () => response(status, ''),
@@ -243,6 +256,7 @@ describe('createHttpHubTransport — bounded egress', () => {
       if (!result.ok) {
         expect(result.code).toBe(code);
         expect(result.retryable).toBe(retryable);
+        expect(result.disposition).toBe(disposition);
       }
     }
   });
@@ -267,9 +281,61 @@ describe('createHttpHubTransport — bounded egress', () => {
       endpoint: contract(),
       fetchImpl,
       receiptVerification: RECEIPT_VERIFICATION,
-      timeoutMs: 10,
+      timeoutMs: 100,
     });
     await expect(transport.send(envelope(), '{}')).rejects.toThrow();
+  });
+
+  it('rejects an out-of-bounds timeoutMs at construction (PM #1)', () => {
+    for (const timeoutMs of [10, 120_000, Number.NaN]) {
+      try {
+        createHttpHubTransport({
+          endpoint: contract(),
+          fetchImpl: async () => response(200, '{}'),
+          receiptVerification: RECEIPT_VERIFICATION,
+          timeoutMs,
+        });
+        throw new Error('expected throw');
+      } catch (err) {
+        expect((err as HubEndpointContractError).code).toBe('HUB_TIMEOUT_INVALID');
+      }
+    }
+  });
+
+  it('ignores an unknown error code in the Hub body and maps from status (PM #3)', async () => {
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () => response(403, '{"error":"TOTALLY_UNKNOWN_CODE"}'),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const result = await transport.send(envelope(), '{}');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('AUTHORIZATION_DENIED');
+      expect(result.disposition).toBe('TERMINAL');
+    }
+  });
+
+  it('treats a 2xx body-read failure as AMBIGUOUS (acceptance cannot be confirmed)', async () => {
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new Error('stream aborted');
+        },
+      }),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const result = await transport.send(envelope(), '{}');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('INTEGRITY_FAILED');
+      expect(result.reason).toBe('BODY_READ_FAILED');
+      expect(result.disposition).toBe('AMBIGUOUS');
+      expect(result.retryable).toBe(false);
+    }
   });
 
   it('fails closed at construction when receipt verification material is missing', () => {
@@ -335,6 +401,7 @@ describe('createHttpHubTransport — signed receipt verification (PM #4/#5/#6/#7
     if (!result.ok) {
       expect(result.code).toBe('VALIDATION_FAILED');
       expect(result.reason).toBe('RECEIPT_MALFORMED');
+      expect(result.disposition).toBe('AMBIGUOUS');
     }
   });
 
@@ -437,6 +504,7 @@ describe('createHttpHubTransport — signed receipt verification (PM #4/#5/#6/#7
       expect(result.code).toBe('POLICY_DENIED');
       expect(result.retryable).toBe(false);
       expect(result.reason).toBe('RECEIPT_REJECTED');
+      expect(result.disposition).toBe('TERMINAL');
     }
   });
 
@@ -457,7 +525,15 @@ describe('createHttpHubTransport — health validation (PM #8)', () => {
   it('reports availability and parses killSwitchEngaged', async () => {
     const transport = createHttpHubTransport({
       endpoint: contract(),
-      fetchImpl: async () => response(200, '{"status":"AVAILABLE","killSwitchEngaged":true}'),
+      fetchImpl: async () =>
+        response(
+          200,
+          JSON.stringify({
+            status: 'AVAILABLE',
+            killSwitchEngaged: true,
+            checkedAt: String(NOW),
+          }),
+        ),
       receiptVerification: RECEIPT_VERIFICATION,
     });
     const health = await transport.health();
@@ -478,7 +554,15 @@ describe('createHttpHubTransport — health validation (PM #8)', () => {
   it('reports unavailable when the health contract version mismatches', async () => {
     const transport = createHttpHubTransport({
       endpoint: contract(),
-      fetchImpl: async () => response(200, '{"status":"AVAILABLE","contractVersion":"2.0.0"}'),
+      fetchImpl: async () =>
+        response(
+          200,
+          JSON.stringify({
+            status: 'AVAILABLE',
+            contractVersion: '2.0.0',
+            checkedAt: String(NOW),
+          }),
+        ),
       receiptVerification: RECEIPT_VERIFICATION,
     });
     const health = await transport.health();
@@ -488,7 +572,15 @@ describe('createHttpHubTransport — health validation (PM #8)', () => {
   it('reports unavailable when readiness is NOT_READY', async () => {
     const transport = createHttpHubTransport({
       endpoint: contract(),
-      fetchImpl: async () => response(200, '{"status":"AVAILABLE","readiness":"NOT_READY"}'),
+      fetchImpl: async () =>
+        response(
+          200,
+          JSON.stringify({
+            status: 'AVAILABLE',
+            readiness: 'NOT_READY',
+            checkedAt: String(NOW),
+          }),
+        ),
       receiptVerification: RECEIPT_VERIFICATION,
     });
     const health = await transport.health();
@@ -514,5 +606,66 @@ describe('createHttpHubTransport — health validation (PM #8)', () => {
     const health = await transport.health();
     expect(health.available).toBe(false);
     expect(health.killSwitchEngaged).toBe(true);
+  });
+
+  it('reports unavailable when the health observation has no timestamp (PM #3)', async () => {
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () => response(200, '{"status":"AVAILABLE"}'),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const health = await transport.health();
+    expect(health.available).toBe(false);
+  });
+
+  it('reports unavailable when the health observation is stale (PM #3)', async () => {
+    const stale = NOW - 10 * 60 * 1000;
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () =>
+        response(200, JSON.stringify({ status: 'AVAILABLE', checkedAt: String(stale) })),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const health = await transport.health();
+    expect(health.available).toBe(false);
+  });
+
+  it('reports unavailable when the health observation is future-dated (PM #3)', async () => {
+    const future = NOW + 5 * 60 * 1000;
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () =>
+        response(200, JSON.stringify({ status: 'AVAILABLE', checkedAt: String(future) })),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const health = await transport.health();
+    expect(health.available).toBe(false);
+  });
+
+  it('keeps an unknown health status unknown (PM #3)', async () => {
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () =>
+        response(200, JSON.stringify({ status: 'MYSTERY_STATE', checkedAt: String(NOW) })),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const health = await transport.health();
+    expect(health.available).toBe(false);
+  });
+
+  it('reports unavailable when the health body read fails', async () => {
+    const transport = createHttpHubTransport({
+      endpoint: contract(),
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new Error('stream aborted');
+        },
+      }),
+      receiptVerification: RECEIPT_VERIFICATION,
+    });
+    const health = await transport.health();
+    expect(health.available).toBe(false);
   });
 });

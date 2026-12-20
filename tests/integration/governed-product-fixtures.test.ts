@@ -31,6 +31,18 @@ interface FixtureManifest {
     readonly receivedBodyHash: string;
     readonly acceptedAt: string;
   };
+  readonly coreVerification: {
+    readonly issuer: string;
+    readonly keyId: string;
+    readonly secret: string;
+  };
+  readonly coreBinding: {
+    readonly requestId: string;
+    readonly correlationId: string;
+    readonly governedBody: string;
+    readonly receivedBodyHash: string;
+    readonly acceptedAt: string;
+  };
 }
 
 const manifest = readJson<FixtureManifest>('fixture-manifest.json');
@@ -46,6 +58,19 @@ const binding = {
   expectedRequestId: manifest.binding.requestId,
   expectedCorrelationId: manifest.binding.correlationId,
   expectedBodyHash: manifest.binding.receivedBodyHash,
+};
+
+const coreVerificationConfig = {
+  expectedIssuer: manifest.coreVerification.issuer,
+  secret: manifest.coreVerification.secret,
+  expectedKeyId: manifest.coreVerification.keyId,
+  now: () => Number(manifest.coreBinding.acceptedAt),
+};
+
+const coreBinding = {
+  expectedRequestId: manifest.coreBinding.requestId,
+  expectedCorrelationId: manifest.coreBinding.correlationId,
+  expectedBodyHash: manifest.coreBinding.receivedBodyHash,
 };
 
 describe('governed-product fixtures v1.0.0', () => {
@@ -85,23 +110,62 @@ describe('governed-product fixtures v1.0.0', () => {
     if (!result.ok) expect(result.reason).toBe('RECEIPT_BODY_HASH_MISMATCH');
   });
 
-  it('exposes health/readiness fixtures with expected states', () => {
-    const hubAvailable = readJson<{ status: string; contractVersion: string }>(
-      'hub-health.available.json',
-    );
+  it('verifies the Core-boundary receipt pair (Hub worker -> Compliance Core)', () => {
+    const acceptedRaw = readFileSync(join(FIXTURE_DIR, 'core-receipt.accepted.json'), 'utf8');
+    const accepted = verifySignedReceipt(acceptedRaw, coreBinding, coreVerificationConfig);
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.receipt.status).toBe('ACCEPTED');
+      expect(accepted.receipt.accepted).toBe(true);
+      expect(accepted.receipt.issuer).toBe('arma-compliance-core');
+    }
+
+    const rejectedRaw = readFileSync(join(FIXTURE_DIR, 'core-receipt.rejected.json'), 'utf8');
+    const rejected = verifySignedReceipt(rejectedRaw, coreBinding, coreVerificationConfig);
+    expect(rejected.ok).toBe(true);
+    if (rejected.ok) {
+      expect(rejected.receipt.status).toBe('REJECTED');
+      expect(rejected.receipt.accepted).toBe(false);
+      expect(rejected.receipt.reasonCode).toBe('POLICY_DENIED');
+    }
+  });
+
+  it('rejects a Core receipt fixture verified with the Hub key material', () => {
+    const acceptedRaw = readFileSync(join(FIXTURE_DIR, 'core-receipt.accepted.json'), 'utf8');
+    const result = verifySignedReceipt(acceptedRaw, coreBinding, verificationConfig);
+    expect(result.ok).toBe(false);
+  });
+
+  it('exposes health/readiness fixtures with expected states and freshness timestamps', () => {
+    const hubAvailable = readJson<{
+      status: string;
+      contractVersion: string;
+      checkedAt: string;
+    }>('hub-health.available.json');
     expect(hubAvailable.status).toBe('AVAILABLE');
     expect(hubAvailable.contractVersion).toBe('1.0.0');
+    expect(Number.isFinite(Number(hubAvailable.checkedAt))).toBe(true);
 
-    const hubDegraded = readJson<{ killSwitchEngaged: boolean }>('hub-health.degraded.json');
+    const hubDegraded = readJson<{ killSwitchEngaged: boolean; checkedAt: string }>(
+      'hub-health.degraded.json',
+    );
     expect(hubDegraded.killSwitchEngaged).toBe(true);
+    expect(Number.isFinite(Number(hubDegraded.checkedAt))).toBe(true);
 
-    const coreHealth = readJson<{ status: string }>('core-health.available.json');
+    const coreHealth = readJson<{ status: string; checkedAt: string }>(
+      'core-health.available.json',
+    );
     expect(coreHealth.status).toBe('HEALTHY');
+    expect(Number.isFinite(Number(coreHealth.checkedAt))).toBe(true);
 
-    const coreReady = readJson<{ status: string }>('core-readiness.ready.json');
+    const coreReady = readJson<{ status: string; checkedAt: string }>('core-readiness.ready.json');
     expect(coreReady.status).toBe('READY');
+    expect(Number.isFinite(Number(coreReady.checkedAt))).toBe(true);
 
-    const coreNotReady = readJson<{ status: string }>('core-readiness.not-ready.json');
+    const coreNotReady = readJson<{ status: string; checkedAt: string }>(
+      'core-readiness.not-ready.json',
+    );
     expect(coreNotReady.status).toBe('NOT_READY');
+    expect(Number.isFinite(Number(coreNotReady.checkedAt))).toBe(true);
   });
 });

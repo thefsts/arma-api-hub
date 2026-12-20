@@ -1,85 +1,127 @@
 # Worker Boundary — Adapter Contract (Chat 2 → Chat 1)
 
 **Repository:** `thefsts/arma-api-hub`
-**Lane:** Phase 9 — Chat 2 (owner of `@fsts/governed-product-client`)
+**Lane:** Phase 9 — Chat 2 (owner of `@fsts/governed-product-client` and `packages/compliance-core-client/src/core-transport.ts`)
 **Consumer:** Chat 1 (owner of `apps/worker` runtime and `apps/worker/src/boundary.ts`)
 
 > **Ownership note.** Chat 1 owns the worker runtime and `apps/worker/src/boundary.ts`.
-> This document is the **adapter contract** the SDK offers to the worker. It does
-> **not** overwrite or modify `apps/worker/**`. Chat 1 wires the worker to this
-> contract on its own branch.
+> This document is the **adapter contract** the SDK offers to the worker. **No
+> worker files are changed in this lane.** Chat 1 wires the worker to this
+> contract on its own branch and QA verifies independently.
 
 ---
 
-## 0. Two distinct transports — do not conflate them
+## 0. Two distinct transports — never conflate them, never re-enter Hub ingress
 
-There are **two separate transport hops** in the governed path, owned by
-different layers and never interchangeable:
+There are **two separate transport hops** in the governed path. They are owned
+by different layers, have different interfaces, and are never interchangeable:
 
 ```
-PRODUCT (worker) ──[ PRODUCT → HUB transport ]──▶ ARMA API HUB ──[ HUB → CORE transport ]──▶ COMPLIANCE CORE
-                     HubTransport /                     (Hub server side)      ComplianceCoreTransport /
-                     createHttpHubTransport                                    createCoreServiceTransport
-                     (packages/governed-product-client)                        (packages/compliance-core-client)
+PRODUCT / AI HUB ──[ HubTransport ]──▶ ARMA API HUB ──[ ComplianceCoreTransport ]──▶ COMPLIANCE CORE
+(worker client)      createHttpHubTransport           (Hub server trusted gate)     createCoreServiceTransport
+                     packages/governed-product-client                                packages/compliance-core-client
 ```
 
-- **Product → Hub transport** (`HubTransport`, implemented by
-  `createHttpHubTransport` in `packages/governed-product-client/src/http-transport.ts`)
-  is what the **worker** uses. It speaks HTTP to the API Hub and nothing else.
-- **Hub → Core transport** (`ComplianceCoreTransport`, implemented by
-  `createCoreServiceTransport` in `packages/compliance-core-client/src/core-transport.ts`)
-  is what the **API Hub server** uses to reach the Compliance Core through an
-  injected `CoreServiceInvoker`. It is **not** a worker dependency and the
-  worker must never construct or call it.
+- **Product / AI Hub → Hub** uses **`HubTransport`**, implemented by
+  `createHttpHubTransport` (`packages/governed-product-client/src/http-transport.ts`).
+  This is the only egress the product or worker has.
+- **Hub worker → Compliance Core** uses **`ComplianceCoreTransport`** /
+  **`CoreServiceInvoker`**, implemented by `createCoreServiceTransport`
+  (`packages/compliance-core-client/src/core-transport.ts`), and only **after the
+  Hub's own trusted gate** (authentication, authorization, tenant/product/scope
+  binding, idempotency, cost reference) has admitted the job.
 
-The worker must **never** import a Convex client, a Core transport
-(`ComplianceCoreTransport` / `createCoreServiceTransport`), or a database handle
-for governed product traffic. It receives a `HubTransport` and forwards signed
-envelopes through it.
+**Hard rule:** a Core-bound worker job must **never** be sent back into Hub
+ingress (`HubTransport.send`) as a way to reach the Core. The Hub ingress is the
+product-facing boundary; the Hub → Core hop is a server-side call made by the
+Hub after its gate. Re-entering Hub ingress would double-charge, double-verify
+and re-run the gate on an already-admitted job. If a worker holds a Core-bound
+job, it hands the job to the Hub's Core dispatcher (which owns
+`createCoreServiceTransport`), not to `HubTransport`.
+
+The worker must never import a Convex client, a database handle for governed
+product traffic, or construct a `ComplianceCoreTransport` on the product side.
 
 ---
 
-## 1. The seam the worker consumes (Product → Hub)
+## 1. Interface the worker consumes — Product / AI Hub → Hub
 
-The SDK exposes exactly one egress seam to the product — `HubTransport`
-(`packages/governed-product-client/src/transport.ts`):
+### 1.1 `HubTransport` (the single egress seam)
+
+`packages/governed-product-client/src/transport.ts`:
 
 ```ts
 export interface HubTransport {
   send(signed: GovernedRequest, governedBody: string): Promise<HubResponse>;
-  health(): Promise<{ available: boolean; killSwitchEngaged: boolean }>;
+  health(): Promise<{ readonly available: boolean; readonly killSwitchEngaged: boolean }>;
 }
+
+export type HubResponse =
+  | {
+      readonly ok: true;
+      readonly body: string;
+      readonly correlationId: string;
+      /** Verified receipt acknowledged acceptance. Acceptance != completion. */
+      readonly accepted?: boolean;
+      readonly receiptStatus?: 'ACCEPTED' | 'DUPLICATE';
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly correlationId: string;
+      readonly retryable?: boolean;
+      /** Explicit delivery disposition; AMBIGUOUS/HELD are never blind-retried. */
+      readonly disposition?: DeliveryDisposition;
+      readonly reason?: string;
+    };
 ```
 
-A `HubResponse` is either:
+### 1.2 Shared result type (coordinated with Chat 1)
+
+`DeliveryDisposition` and `TransportResult` are exported from
+`@arma/compliance-core-client` (shared by both hops). **Change since the
+previous delivery:** `TransportResult` failure now carries explicit
+`disposition` and `correlationId` at the top level, in addition to
+`ApiError.context`:
 
 ```ts
-{
-  ok: true;
-  body: string;
-  correlationId: string;
-  accepted?: boolean;
-  receiptStatus?: 'ACCEPTED' | 'DUPLICATE';
-}
-| {
-  ok: false;
-  code: string;
-  correlationId: string;
-  retryable?: boolean;
-  reason?: string;
-}
+export type DeliveryDisposition = 'CLEAN_RETRYABLE' | 'AMBIGUOUS' | 'TERMINAL' | 'HELD';
+
+export type TransportResult =
+  | { readonly ok: true; readonly body: string; readonly correlationId: string }
+  | {
+      readonly ok: false;
+      readonly error: ApiError;
+      readonly retryable: boolean;
+      readonly disposition: DeliveryDisposition;
+      readonly correlationId: string;
+    };
 ```
 
-`accepted` / `receiptStatus` distinguish **acceptance for processing** from
-**completed execution**. `ACCEPTED` is never completed execution and never a
-compliance verdict.
+`ApiError.context` also preserves `disposition`, `correlationId`, and the
+`idempotencyKey` of the request, so a worker can reconcile an ambiguous outcome
+without re-dispatching it.
+
+**Chat 1 action required:** `apps/worker/src/retry.ts` currently types
+`FailureClass = 'CLEAN_RETRYABLE' | 'AMBIGUOUS' | 'TERMINAL'` and defaults to
+`TERMINAL`. Chat 1 must add `HELD` (preserve work, do not consume retry budget)
+and map the shared `disposition` field into its failure class rather than
+inferring from `retryable`. Chat 2 has not edited any worker file.
+
+### 1.3 Client-level `GovernedResult`
+
+`createGovernedProductClient` combines the transport disposition with the
+closed denial map using the most conservative outcome
+(`AMBIGUOUS > HELD > TERMINAL > CLEAN_RETRYABLE`). A `BoundedFailure` exposes
+`{ ok: false, code, retryable, ambiguous, disposition, cause, correlationId,
+requestId }`. A `GovernedSuccess` exposes `{ ok: true, data, correlationId,
+requestId }` — acceptance, never completed execution.
 
 ---
 
-## 2. Production HTTP transport — Product → Hub (new in this lane)
+## 2. Production HTTP transport — Product / AI Hub → Hub
 
-`createHttpHubTransport(config)` (`packages/governed-product-client/src/http-transport.ts`)
-implements `HubTransport` over HTTP to the API Hub:
+`createHttpHubTransport(config)` (`packages/governed-product-client/src/http-transport.ts`):
 
 ```ts
 const transport = createHttpHubTransport({
@@ -88,7 +130,7 @@ const transport = createHttpHubTransport({
     baseUrl: 'https://<hub-host>',
     invokePath: '/<owner-confirmed-invoke-path>',
     healthPath: '/<owner-confirmed-health-path>',
-    environment: 'DEVELOPMENT',
+    environment: 'DEVELOPMENT', // DEVELOPMENT | PREVIEW | PRODUCTION
     apiVersion: '1.0.0',
   },
   receiptVerification: {
@@ -97,7 +139,8 @@ const transport = createHttpHubTransport({
     expectedKeyId: 'hub-key-0001',
   },
   fetchImpl,          // optional; defaults to global fetch
-  timeoutMs: 10_000,  // optional; timeout => AMBIGUOUS
+  timeoutMs: 10_000,  // optional; 100..60000 ms; timeout => AMBIGUOUS
+  healthMaxAgeMs: 300_000, // optional; stale/missing checkedAt => unavailable
 });
 ```
 
@@ -106,31 +149,41 @@ const transport = createHttpHubTransport({
 - **Fail closed:** `assertHubEndpointContract` throws `HubEndpointContractError`
   when the endpoint is unconfirmed, invalid, missing a path, or carries an
   unsupported apiVersion. There is **no default path** and no `/v1/governed`
-  assumption.
+  assumption. A non-`DEVELOPMENT` endpoint must be `https`
+  (`HUB_ENDPOINT_TLS_REQUIRED`); `timeoutMs` must be within `100..60000`
+  (`HUB_TIMEOUT_INVALID`).
 - **Receipt verification is mandatory:** the constructor throws
   `HUB_RECEIPT_VERIFICATION_MISSING` if `receiptVerification` is absent or empty.
   A successful (2xx) response is only trusted when it is a **signed receipt**
   that binds the exact request id, correlation id and body hash, with a valid
-  signature and a trusted issuer/key.
+  signature and a trusted issuer/key. The receipt is validated against the
+  response, never synthesized from the request.
 - **Malformed successful responses are rejected:** a 2xx body that is not a
-  valid signed receipt is rejected (`VALIDATION_FAILED` / `INTEGRITY_FAILED`),
-  never treated as success.
+  valid signed receipt is rejected (`VALIDATION_FAILED` / `INTEGRITY_FAILED`,
+  `disposition: 'AMBIGUOUS'`), never treated as success.
 - **Acceptance ≠ completion:** a verified `ACCEPTED` / `DUPLICATE` receipt yields
   `{ ok: true, accepted, receiptStatus }` — acceptance for processing, not
   completed execution. A `REJECTED` / `DEAD_LETTERED` receipt yields a bounded
-  failure (`ok: false`) carrying the receipt's reason code.
+  failure (`ok: false`, `disposition: 'TERMINAL'`) carrying the receipt's reason
+  code.
+- **Body-read failure:** if a 2xx body cannot be read, the outcome is
+  `INTEGRITY_FAILED` / `reason: 'BODY_READ_FAILED'` / `disposition: 'AMBIGUOUS'`
+  — the Hub may have accepted the request.
 - **Redirects are refused:** the request is sent with `redirect: 'manual'`; any
   3xx, a `response.redirected === true`, or a response URL differing from the
   confirmed endpoint URL is rejected as an unapproved endpoint redirect
-  (`INTEGRITY_FAILED`, `reason: 'REDIRECT_DENIED'`, non-retryable).
+  (`INTEGRITY_FAILED`, `reason: 'REDIRECT_DENIED'`, `disposition: 'TERMINAL'`).
 - **Local isolation:** `send()` rejects a cross-environment envelope
   (`ENVIRONMENT_DENIED`) and a cross-version envelope (`UNSUPPORTED_VERSION`)
   **before** any `fetch`.
-- **Bounded status mapping:** 401 → `AUTHENTICATION_FAILED`, 403 →
-  `AUTHORIZATION_DENIED`, 409 → `IDEMPOTENCY_CONFLICT`, 429 → `RATE_LIMITED`,
-  5xx → `DEPENDENCY_UNAVAILABLE`, other 4xx → `VALIDATION_FAILED`.
-- **Body error preference:** a bounded error code in the Hub JSON body
-  (`error` / `code` / `failureCode`) is preferred over the status default.
+- **Bounded status mapping and disposition:** 401 → `AUTHENTICATION_FAILED`
+  (TERMINAL), 403 → `AUTHORIZATION_DENIED` (TERMINAL), 409 →
+  `IDEMPOTENCY_CONFLICT` (TERMINAL), 429 → `RATE_LIMITED` (CLEAN_RETRYABLE),
+  other 4xx → `VALIDATION_FAILED` (TERMINAL), 5xx → `DEPENDENCY_UNAVAILABLE`
+  (**AMBIGUOUS** — never blind-retry).
+- **Closed error-code set:** only codes in the closed Core/Hub denial set are
+  read from the Hub body (`error` / `code` / `failureCode`); an unknown string
+  is ignored and the status default is used.
 - **Timeout semantics:** an aborted/timed-out request throws so the client
   classifies the outcome as `AMBIGUOUS` (never blindly retried).
 - **Correlation headers:** `x-arma-request-id`, `x-arma-correlation-id`,
@@ -138,7 +191,7 @@ const transport = createHttpHubTransport({
 
 ---
 
-## 3. Hub → Core transport (server-side; NOT a worker concern)
+## 3. Hub → Core transport (server-side; NOT a worker egress)
 
 The API Hub server reaches the Compliance Core through
 `createCoreServiceTransport(config)` (`packages/compliance-core-client/src/core-transport.ts`),
@@ -156,73 +209,155 @@ const coreTransport = createCoreServiceTransport({
     serviceIdentityId: '<hub-service-identity>',
     credentialReference: '<credential-name>', // a NAME, never secret material
   },
+  declaredContract: loadCoreServiceContract('contracts/compliance-core/core-handoff'),
   invoker,             // injected CoreServiceInvoker (Convex service function)
-  entrypoints,
+  entrypoints,         // must equal the declared Core entrypoints
   receiptVerification: { expectedIssuer: 'arma-compliance-core', secret, expectedKeyId },
+  timeoutMs: 10_000,
+  healthMaxAgeMs: 300_000,
 });
 ```
 
-Key guarantees (server-side, for Chat 1's awareness — the worker does not use
-these directly):
+### Precise invoker interface (Chat 1 wires this in the Hub's Core dispatcher)
 
-- **Explicit environment binding:** `CoreEndpointContract.environment` is
-  required; a mismatched envelope is rejected (`ENVIRONMENT_DENIED`) before
-  dispatch.
+```ts
+export interface CoreInvocationRequest {
+  readonly kind: 'invoke' | 'health' | 'readiness' | 'describe' | 'contract';
+  readonly entrypoint: string;              // must equal the declared entrypoint
+  readonly serviceIdentityId: string;
+  readonly credentialReference: string;
+  readonly correlationId: string;
+  readonly requestId: string;
+  // present for kind === 'invoke':
+  readonly signed?: GovernedRequest;
+  readonly governedBody?: string;
+}
+
+export type CoreInvocationOutcome =
+  | { readonly ok: true; readonly body: string }
+  | { readonly ok: false; readonly code: string; readonly httpStatus?: number };
+
+export type CoreServiceInvoker = (
+  request: CoreInvocationRequest,
+) => Promise<CoreInvocationOutcome>;
+```
+
+### Key guarantees (server-side; Chat 1's awareness)
+
+- **Trusted configuration, not caller assertions:** `declaredContract` is
+  required. The transport validates the endpoint's `contractVersion` and
+  `apiVersion` against it, validates the wire→Core version mapping
+  (`wireToCoreVersion`, e.g. `1.1.0 → v1`), and enforces that the configured
+  entrypoints are exactly the declared Convex service functions
+  (`CORE_ENTRYPOINT_NOT_PERMITTED`). A non-`DEVELOPMENT` endpoint must be
+  `https` (`CORE_ENDPOINT_TLS_REQUIRED`); `timeoutMs` must be within
+  `100..60000` (`CORE_TIMEOUT_INVALID`).
+- **Explicit environment / identity / credential binding:** a mismatched
+  envelope environment (`ENVIRONMENT_DENIED`), service identity
+  (`AUTHENTICATION_FAILED`) or invalid credential reference is rejected before
+  dispatch. The credential reference is an opaque name; secret material is
+  rejected.
 - **No invented HTTP endpoints:** the actual Core surface is Convex service
-  functions (`CONVEX_SERVICE_FUNCTION`). HTTP paths are only accepted when a
+  functions (`CONVEX_SERVICE_FUNCTION`). HTTP paths are only accepted when an
   `HTTP_GATEWAY` surface is explicitly confirmed by the Core owner.
-- **Credential references only:** `credentialReference` is validated as an
-  opaque name; secret material is rejected.
 - **Signed receipt verification** is mandatory, identical to the Hub hop.
-- **Disposition preservation:** uncertain outcomes (timeout, invoker throw,
-  5xx) are preserved as `AMBIGUOUS` in `ApiError.context.disposition` and are
-  **never blindly retried**.
-- **Health/readiness validation:** health and readiness probes are parsed and
-  validated for status, `killSwitchEngaged`, and contract version.
+- **Explicit disposition on the shared result:** timeout → `CORE_TIMEOUT`
+  (AMBIGUOUS), invoker throw → `DEPENDENCY_UNAVAILABLE` (AMBIGUOUS), 429 →
+  CLEAN_RETRYABLE, 4xx → TERMINAL, 5xx → AMBIGUOUS, `INTEGRATION_INACTIVE` →
+  HELD. `correlationId` and `idempotencyKey` are preserved on the failure.
+- **Unknown codes are bounded:** a code outside the vendored failure taxonomy
+  collapses to `INTERNAL_FAILURE`; the untrusted text is never echoed.
+- **Health/readiness validation:** probes are parsed and validated for status,
+  `killSwitchEngaged`, contract version, and freshness (`checkedAt` within
+  `healthMaxAgeMs`, not future-dated). Missing/stale/unknown stays unknown
+  (UNAVAILABLE/DEGRADED).
 
 If the Core owner has not confirmed the live invocation contract,
 `createUnconfirmedCoreTransport(reason)` fails closed (`DEPENDENCY_UNAVAILABLE`,
-`killSwitchEngaged: true`).
+`disposition: 'TERMINAL'`, `killSwitchEngaged: true`).
 
 ---
 
-## 4. Retry disposition the worker should honour
+## 4. Fixture pairs for Chat 1
 
-The SDK classifies every outcome into a four-way disposition
-(`packages/governed-product-client/src/retry.ts`):
+Committed under `contracts/governed-product/fixtures/v1.0.0/` and verified by
+`tests/integration/governed-product-fixtures.test.ts`. All material is
+test-only synthetic and safe to commit.
+
+### 4.1 Product / AI Hub → Hub pair (issuer `arma-api-hub`)
+
+| Fixture | Kind | Status | Binding |
+| --- | --- | --- | --- |
+| `signed-receipt.accepted.json` | `SIGNED_RECEIPT` | `ACCEPTED` | request `req-fixture-00000001`, correlation `corr-fixture-0000001`, body `{"reference":"ref-fixture-0001"}` |
+| `signed-receipt.rejected.json` | `SIGNED_RECEIPT` | `REJECTED` (`POLICY_DENIED`) | same binding |
+
+Verification material (from `fixture-manifest.json` → `verification`):
+`issuer: arma-api-hub`, `keyId: fixture-key-0001`, `secret:
+test-only-synthetic-fixture-secret`.
+
+### 4.2 Hub worker → Compliance Core pair (issuer `arma-compliance-core`)
+
+| Fixture | Kind | Status | Binding |
+| --- | --- | --- | --- |
+| `core-receipt.accepted.json` | `CORE_SIGNED_RECEIPT` | `ACCEPTED` | request `req-core-fixture-000001`, correlation `corr-core-fixture-0001`, body `{"operation":"evidence.read","subject":"SYNTH-CORE-FIXTURE"}` |
+| `core-receipt.rejected.json` | `CORE_SIGNED_RECEIPT` | `REJECTED` (`POLICY_DENIED`) | same binding |
+
+Verification material (from `fixture-manifest.json` → `coreVerification`):
+`issuer: arma-compliance-core`, `keyId: core-fixture-key-0001`, `secret:
+test-only-synthetic-core-fixture-secret`.
+
+The Core pair is deliberately signed with different key material than the Hub
+pair; a Core receipt verified with Hub material must fail (covered by test).
+
+### 4.3 Health / readiness fixtures
+
+`hub-health.available.json`, `hub-health.degraded.json`,
+`core-health.available.json`, `core-readiness.ready.json`,
+`core-readiness.not-ready.json` all carry `checkedAt: "1700000000000"` so the
+freshness validation can be exercised deterministically.
+
+---
+
+## 5. Retry disposition the worker must honour
 
 | Disposition | Worker behaviour |
 | --- | --- |
 | `CLEAN_RETRYABLE` | Retry on `RETRY_SCHEDULE_MS` `[1000, 5000, 30000, 120000, 600000]`, max 5 attempts. |
-| `AMBIGUOUS` | Reconcile — never blindly retry an accepted side effect. |
+| `AMBIGUOUS` | Quarantine / reconcile — never blindly retry an accepted side effect; no duplicate charge. |
 | `TERMINAL` | Dead-letter / stop. |
-| `HELD` | Preserve; do not retry until operator action. |
+| `HELD` | Preserve work; do not retry and do not consume retry budget until operator action. |
 
-Never blindly retry a post-dispatch timeout or an ambiguous failure; preserve it
-for reconciliation.
+Never blindly retry a post-dispatch timeout, reset, or 5xx; preserve it for
+reconciliation with the original `correlationId` and `idempotencyKey`.
 
 ---
 
-## 5. Health / readiness
+## 6. Health / readiness
 
 `transport.health()` returns `{ available, killSwitchEngaged }`. The adapter
-validates the health body: it parses `status`, `killSwitchEngaged`, and
-`contractVersion`, treats a version mismatch or an unparseable body as
-unavailable, and refuses redirects. This is **observational only** — it is never
-a compliance verdict, and the worker must not surface it as one. Core owns
-health derivation.
+validates the health body: it parses `status`, `killSwitchEngaged`,
+`contractVersion`, and `checkedAt`; a version mismatch, missing/stale/future
+timestamp, unparseable body, failed body read, or unrecognized status yields
+`available: false`. Redirects are refused. This is **observational only** — it
+is never a compliance verdict. Core owns health derivation.
 
 ---
 
-## 6. What Chat 1 must do
+## 7. What Chat 1 must do
 
-1. Construct a **Product → Hub** `HubTransport` via `createHttpHubTransport`
-   with an owner-confirmed endpoint contract **and** `receiptVerification`.
-   Do **not** construct a `ComplianceCoreTransport` in the worker — that is the
-   Hub server's Hub → Core hop.
-2. Pass the `HubTransport` into the governed product client / worker boundary.
-3. Honour the four-way retry disposition and the retry schedule; preserve
-   `AMBIGUOUS` outcomes for reconciliation and never blindly retry them.
-4. Treat `ACCEPTED` as acceptance for processing, never as completed execution
+1. Construct a **Product / AI Hub → Hub** `HubTransport` via
+   `createHttpHubTransport` with an owner-confirmed endpoint contract **and**
+   `receiptVerification`. Do **not** construct a `ComplianceCoreTransport` on
+   the product side.
+2. In the Hub server's Core dispatcher (after its trusted gate), construct
+   `createCoreServiceTransport` with the authoritative `declaredContract` and
+   the declared entrypoints. Never route a Core-bound worker job back through
+   Hub ingress.
+3. Map the shared `disposition` (`TransportResult.disposition` /
+   `HubResponse.disposition`) into the worker failure class, adding `HELD`
+   alongside `CLEAN_RETRYABLE | AMBIGUOUS | TERMINAL`.
+4. Honour the four-way retry disposition and schedule; preserve `AMBIGUOUS`
+   outcomes for reconciliation and never blindly retry them.
+5. Treat `ACCEPTED` as acceptance for processing, never as completed execution
    or a compliance verdict.
-5. Keep the worker runtime free of any direct Core/Convex access.
+6. Keep the worker runtime free of any direct Core/Convex access.
