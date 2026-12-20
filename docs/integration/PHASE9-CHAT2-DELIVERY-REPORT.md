@@ -12,14 +12,14 @@
 
 ## 2. PR #8 head SHA
 
-`2342e25` (this lane's latest commit; see the PR for the exact current head).
+`fa046c3` (this lane's latest commit; see the PR for the exact current head).
 
 Commits added by this lane on PR #8:
 
 - `759d412` — preserve PR #7 design documentation within PR #8
 - `47cb114` — add compatible Core service-function transport adapter
 - `297cf36` — add fail-closed HTTP Hub transport adapter
-- `2342e25` — integration deliverables (ecosystem matrix, reuse inventory, worker boundary contract, sandbox report, delivery report)
+- `fa046c3` — integration deliverables (ecosystem matrix, reuse inventory, worker boundary contract, sandbox report, delivery report)
 
 ## 3. Actual Compliance Core interface
 
@@ -119,7 +119,8 @@ recording the design→implementation mapping and two deliberate divergences
 - Hostile cases covered by conformance areas: cross-tenant (C3), environment
   (C5), scope escalation (C6), unauthorized operation (C7), invalid signature
   (C9), nonce replay (C11), version mismatch (C13).
-- Exact-head GitHub CI: to be confirmed on the pushed head `297cf36`.
+- Exact-head GitHub CI: **success** on head `fa046c3` (run `50563636637`,
+  "Verify (Node 24 / pnpm)") and on the code-identical `2342e25`.
 
 ## 13. Remaining blockers
 
