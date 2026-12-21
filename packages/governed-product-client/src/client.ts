@@ -15,6 +15,7 @@
 // A GovernedResult is NEVER a compliance verdict.
 
 import { canonicalize, sha256Hex } from '@arma/compliance-core-client';
+import type { DeliveryDisposition } from '@arma/compliance-core-client';
 import {
   CONFORMANCE_AREAS,
   ENVIRONMENTS,
@@ -101,7 +102,7 @@ const DISPOSITION_RANK: Readonly<Record<RetryDisposition, number>> = Object.free
 
 /** Most conservative of two dispositions; never weakens an uncertain outcome. */
 function combineDisposition(
-  transport: RetryDisposition | undefined,
+  transport: DeliveryDisposition | undefined,
   mapped: RetryDisposition,
 ): RetryDisposition {
   if (transport === undefined) return mapped;
@@ -373,7 +374,19 @@ export function createGovernedProductClient(config: GovernedClientConfig): Gover
     }
     // 10. classify bounded response. Never a verdict.
     if (response.ok) {
-      return Object.freeze({ ok: true as const, data: response.body, correlationId, requestId });
+      // Preserve the verified acceptance / duplicate state from the transport.
+      // ACCEPTANCE IS NOT COMPLETION: the success result carries no `completed`,
+      // `verdict`, or `compliant` field and never claims execution finished.
+      // Fields are added only when the transport supplied them, so scripted
+      // transports keep the original backwards-compatible shape.
+      return Object.freeze({
+        ok: true as const,
+        data: response.body,
+        correlationId,
+        requestId,
+        ...(response.accepted !== undefined ? { accepted: response.accepted } : {}),
+        ...(response.receiptStatus !== undefined ? { receiptStatus: response.receiptStatus } : {}),
+      });
     }
     const mapped = mapCoreDenial(response.code);
     // Combine the transport's explicit disposition with the denial table using

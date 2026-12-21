@@ -5,8 +5,16 @@
 // reach the Compliance Core ONLY through the ARMA API Hub. This module defines
 // the seam and a deterministic in-memory double for tests and conformance.
 
-import type { GovernedRequest } from '@arma/compliance-core-client';
-import type { RetryDisposition } from './constants.js';
+import type { DeliveryDisposition, GovernedRequest } from '@arma/compliance-core-client';
+
+/**
+ * Verified receipt status for an accepted governed request.
+ *
+ * `ACCEPTED` means the Hub accepted the request for processing.
+ * `DUPLICATE` means an earlier request with the same idempotency key was already
+ * accepted. Neither means completed execution and neither is a compliance verdict.
+ */
+export type HubReceiptStatus = 'ACCEPTED' | 'DUPLICATE';
 
 /**
  * A bounded Hub response. `ok:false` carries exactly one bounded denial code.
@@ -24,7 +32,7 @@ export type HubResponse =
       /** True when a verified receipt acknowledged acceptance. Acceptance != completion. */
       readonly accepted?: boolean;
       /** Verified receipt status. Acceptance != completion. */
-      readonly receiptStatus?: 'ACCEPTED' | 'DUPLICATE';
+      readonly receiptStatus?: HubReceiptStatus;
     }
   | {
       readonly ok: false;
@@ -36,7 +44,7 @@ export type HubResponse =
        * was rejected before acceptance reports AMBIGUOUS (quarantine), never a
        * blind retry. Optional so scripted test transports stay simple.
        */
-      readonly disposition?: RetryDisposition;
+      readonly disposition?: DeliveryDisposition;
       /** Optional bounded, non-sensitive reason (e.g. a receipt failure reason). */
       readonly reason?: string;
     };

@@ -5,6 +5,7 @@
 // returned as a bounded GovernedResult. This module only defines the shapes.
 
 import type { BoundedFailureCode, RetryDisposition } from './constants.js';
+import type { HubReceiptStatus } from './transport.js';
 
 /** Raised at construction time when the client cannot be safely created. */
 export class GovernedClientConfigError extends Error {
@@ -35,6 +36,18 @@ export interface GovernedSuccess<T> {
   readonly data: T;
   readonly correlationId: string;
   readonly requestId: string;
+  /**
+   * True when a verified signed receipt acknowledged ACCEPTANCE for processing.
+   * Acceptance is NOT completion: this never means the work completed, and it is
+   * never a compliance verdict. Optional for backwards compatibility with
+   * scripted transports that do not verify a receipt.
+   */
+  readonly accepted?: boolean;
+  /**
+   * Verified receipt status. `DUPLICATE` means an earlier request with the same
+   * idempotency key was already accepted. Acceptance is NOT completion.
+   */
+  readonly receiptStatus?: HubReceiptStatus;
 }
 
 /**

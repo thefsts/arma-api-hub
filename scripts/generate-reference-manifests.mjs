@@ -34,7 +34,7 @@ const header = `// GENERATED FILE — do not edit by hand.
 // Source: contracts/governed-product/reference-adapters/*.manifest.json
 // Regenerate: node scripts/generate-reference-manifests.mjs
 //
-// These are the four reference governed-product manifests. They are DECLARATIONS
+// These are the reference governed-product manifests. They are DECLARATIONS
 // of intent only: they never grant authority, never assert a compliance state,
 // and never carry secret material.
 

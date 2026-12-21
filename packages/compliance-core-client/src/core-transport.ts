@@ -610,8 +610,24 @@ export function verifySignedReceipt(
 export interface CoreInvocationBase {
   /** The Core's declared entrypoint identifier, e.g. `service.invokeComplianceService`. */
   readonly entrypoint: string;
-  /** Service identity the Hub presents. */
+  /**
+   * The Hub's own authenticated principal presented to the Core on the
+   * Hub->Core hop (`CoreEndpointContract.serviceIdentityId`).
+   *
+   * This is DISTINCT from the originating signed service identity carried in
+   * the governed envelope (`signed.serviceIdentityId`). The Core authorizes the
+   * Hub principal; the originating identity is audit/attribution metadata. Do
+   * not conflate the two. See `originatingServiceIdentityId` below.
+   */
   readonly serviceIdentityId: string;
+  /**
+   * The originating service identity that signed the governed envelope (the
+   * product/service that originated the request). Present on `invoke` requests;
+   * absent on health/readiness probes. Never used as the Hub's principal.
+   */
+  readonly originatingServiceIdentityId?: string;
+  /** Tenant the originating request belongs to (audit linkage). */
+  readonly tenantId?: string;
   /** Credential reference (a name) the Core resolves out-of-band. */
   readonly credentialReference: string;
   /** Correlation id for audit linkage. */
@@ -645,6 +661,23 @@ export type CoreInvocationOutcome =
  */
 export type CoreServiceInvoker = (request: CoreInvocationRequest) => Promise<CoreInvocationOutcome>;
 
+/**
+ * An approved originating service identity bound to this Hub->Core deployment.
+ *
+ * The `serviceIdentityId` here is the identity that signs the governed envelope
+ * (the originating product/service). It is DISTINCT from the Hub's own
+ * authenticated principal (`CoreEndpointContract.serviceIdentityId`) that the
+ * Core authorizes on the Hub->Core hop. Binding originating identities to
+ * approved tenants in trusted configuration lets one Hub relay for multiple
+ * originating products/tenants without weakening authentication.
+ */
+export interface CoreOriginatingBinding {
+  /** Originating signed service identity (the envelope `serviceIdentityId`). */
+  readonly serviceIdentityId: string;
+  /** Approved tenants this originating identity may act for. */
+  readonly tenantIds: readonly string[];
+}
+
 // ---------------------------------------------------------------------------
 // The compatible transport.
 // ---------------------------------------------------------------------------
@@ -659,6 +692,21 @@ export interface CoreServiceTransportConfig {
    */
   readonly declaredContract: CoreServiceContract;
   readonly entrypoints: CoreServiceEntrypoints;
+  /**
+   * Approved originating service identities (products/services) that this Hub
+   * may relay to the Core, each bound to the tenants it may act for. Trusted
+   * configuration, never caller assertions.
+   *
+   * When omitted, the transport accepts only the Hub's own
+   * `endpoint.serviceIdentityId` as the originating identity (single-identity,
+   * backwards-compatible mode). When provided, the envelope's
+   * `serviceIdentityId` must match an approved binding AND its `tenantId` must
+   * be in that binding's approved `tenantIds`; otherwise the request is
+   * rejected before dispatch. The Hub always presents its own principal
+   * (`endpoint.serviceIdentityId`) to the Core regardless of the originating
+   * identity.
+   */
+  readonly approvedOriginatingIdentities?: readonly CoreOriginatingBinding[];
   /**
    * Receipt verification material. REQUIRED: a successful outcome that cannot
    * be verified as a signed receipt bound to the request is rejected.
@@ -804,6 +852,96 @@ function isFreshProbe(
  *   * a successful outcome MUST be a signed receipt bound to the request;
  *   * an unknown failure code collapses to a bounded transport failure.
  */
+function assertOriginatingBindings(bindings: readonly CoreOriginatingBinding[] | undefined): void {
+  if (bindings === undefined) return;
+  if (!Array.isArray(bindings) || bindings.length === 0) {
+    throw new CoreEndpointContractError(
+      'CORE_ORIGINATING_BINDING_INVALID',
+      'approvedOriginatingIdentities must be a non-empty list when provided',
+    );
+  }
+  for (const binding of bindings) {
+    if (
+      !binding ||
+      typeof binding.serviceIdentityId !== 'string' ||
+      binding.serviceIdentityId.trim().length === 0
+    ) {
+      throw new CoreEndpointContractError(
+        'CORE_ORIGINATING_BINDING_INVALID',
+        'each approved originating identity must declare a non-empty serviceIdentityId',
+      );
+    }
+    if (
+      !Array.isArray(binding.tenantIds) ||
+      binding.tenantIds.length === 0 ||
+      binding.tenantIds.some((t: unknown) => typeof t !== 'string' || t.trim().length === 0)
+    ) {
+      throw new CoreEndpointContractError(
+        'CORE_ORIGINATING_BINDING_INVALID',
+        'each approved originating identity must declare at least one approved tenant',
+      );
+    }
+  }
+}
+
+type OriginatingIdentityCheck =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly code: 'AUTHENTICATION_FAILED' | 'TENANT_DENIED';
+      readonly errorClass: 'AUTHENTICATION' | 'AUTHORIZATION';
+      readonly message: string;
+    };
+
+/**
+ * Resolve and authorize the originating signed service identity.
+ *
+ * The originating identity (`signed.serviceIdentityId`) is DISTINCT from the
+ * Hub's authenticated principal (`endpoint.serviceIdentityId`). In
+ * single-identity mode (no `approvedOriginatingIdentities`), the originating
+ * identity must equal the Hub's own confirmed identity. In multi-identity mode,
+ * the originating identity must match an approved binding AND its tenant must
+ * be approved for that binding. The Hub principal presented to the Core is
+ * always `endpoint.serviceIdentityId` and is never derived from the envelope.
+ */
+function resolveOriginatingIdentity(
+  signed: GovernedRequest,
+  config: CoreServiceTransportConfig,
+): OriginatingIdentityCheck {
+  const bindings = config.approvedOriginatingIdentities;
+  if (bindings === undefined) {
+    if (signed.serviceIdentityId !== config.endpoint.serviceIdentityId) {
+      return {
+        ok: false,
+        code: 'AUTHENTICATION_FAILED',
+        errorClass: 'AUTHENTICATION',
+        message:
+          'Governed envelope service identity does not match the confirmed Core endpoint identity',
+      };
+    }
+    return { ok: true };
+  }
+  const binding = bindings.find((b) => b.serviceIdentityId === signed.serviceIdentityId);
+  if (!binding) {
+    return {
+      ok: false,
+      code: 'AUTHENTICATION_FAILED',
+      errorClass: 'AUTHENTICATION',
+      message:
+        'Governed envelope service identity is not an approved originating identity for this Hub',
+    };
+  }
+  if (!binding.tenantIds.includes(signed.tenantId)) {
+    return {
+      ok: false,
+      code: 'TENANT_DENIED',
+      errorClass: 'AUTHORIZATION',
+      message: 'Governed envelope tenant is not approved for this originating identity',
+    };
+  }
+  return { ok: true };
+}
+
 export function createCoreServiceTransport(
   config: CoreServiceTransportConfig,
 ): ComplianceCoreTransport {
@@ -845,6 +983,7 @@ export function createCoreServiceTransport(
   // PM correction #1: the permitted invoker entrypoint must be the declared
   // Convex service function. A caller cannot substitute an arbitrary entrypoint.
   assertCoreEntrypointsPermitted(config.entrypoints, config.declaredContract.entrypoints);
+  assertOriginatingBindings(config.approvedOriginatingIdentities);
   if (
     !config.receiptVerification ||
     config.receiptVerification.expectedIssuer.trim().length === 0 ||
@@ -887,16 +1026,20 @@ export function createCoreServiceTransport(
           disposition: 'TERMINAL',
         });
       }
-      if (signed.serviceIdentityId !== config.endpoint.serviceIdentityId) {
+      // PM follow-up: the originating signed service identity is DISTINCT from
+      // the Hub's authenticated principal. Authorize the originating identity
+      // (and its tenant) via trusted configuration; the Hub always presents its
+      // own principal (`endpoint.serviceIdentityId`) to the Core.
+      const originating = resolveOriginatingIdentity(signed, config);
+      if (!originating.ok) {
         return boundedFailure({
-          code: 'AUTHENTICATION_FAILED',
-          errorClass: 'AUTHENTICATION',
+          code: originating.code,
+          errorClass: originating.errorClass,
           requestId: signed.requestId,
           correlationId: signed.correlationId,
           idempotencyKey: signed.idempotencyKey,
           retryable: false,
-          message:
-            'Governed envelope service identity does not match the confirmed Core endpoint identity',
+          message: originating.message,
           disposition: 'TERMINAL',
         });
       }
@@ -936,7 +1079,11 @@ export function createCoreServiceTransport(
             entrypoint: config.entrypoints.invoke,
             signed,
             governedBody,
+            // Hub principal presented to the Core (never the originating id).
             serviceIdentityId: config.endpoint.serviceIdentityId,
+            // Originating identity + tenant for audit/attribution.
+            originatingServiceIdentityId: signed.serviceIdentityId,
+            tenantId: signed.tenantId,
             credentialReference: config.endpoint.credentialReference,
             correlationId: signed.correlationId,
             requestId: signed.requestId,
