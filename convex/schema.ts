@@ -57,6 +57,15 @@ import {
   ownershipValidator,
   principalTypeValidator,
   roleValidator,
+  resendAcceptanceStatusValidator,
+  resendEventTypeValidator,
+  resendForwardStatusValidator,
+  resendOwnershipScopeValidator,
+  resendOwnershipStatusValidator,
+  resendQuarantineReasonValidator,
+  resendQuarantineStatusValidator,
+  resendSystemValidator,
+  resendWebhookStatusValidator,
   shutdownStatusValidator,
   sourceHubValidator,
   thresholdStatusValidator,
@@ -1184,4 +1193,114 @@ export default defineSchema({
       'status',
       'leaseExpiresAt',
     ]),
+
+  // --- Shared Resend webhook integration (Phase 9, Chat 3) ---
+
+  // Trusted provider-message ownership records. A sending system registers the
+  // provider message id returned by its existing Resend send response; the Hub
+  // verifies the service owns the tenant/system/environment and sender domain
+  // before accepting the binding. The webhook payload is NEVER trusted for
+  // tenant authority. No secret material or raw email payload is stored.
+  providerMessageOwnership: defineTable({
+    ownershipId: v.string(),
+    provider: v.literal('RESEND'),
+    providerSourceId: v.string(),
+    providerMessageId: v.string(),
+    systemId: resendSystemValidator,
+    scope: resendOwnershipScopeValidator,
+    tenantId: v.optional(v.string()),
+    environment: environmentValidator,
+    serviceId: v.string(),
+    messageRef: v.string(),
+    correlationId: v.string(),
+    causationId: v.optional(v.string()),
+    idempotencyKey: v.string(),
+    senderDomain: v.string(),
+    destinationEndpointId: v.optional(v.string()),
+    status: resendOwnershipStatusValidator,
+    registeredAt: v.number(),
+    expiresAt: v.optional(v.number()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+  })
+    .index('by_ownershipId', ['ownershipId'])
+    .index('by_idempotencyKey', ['idempotencyKey'])
+    .index('by_provider_message', ['provider', 'providerSourceId', 'providerMessageId'])
+    .index('by_serviceId', ['serviceId'])
+    .index('by_systemId', ['systemId'])
+    .index('by_status', ['status']),
+
+  // Durable, deduplicated, redacted normalized Resend webhook events. Atomic
+  // idempotent acceptance is keyed by verified source + Svix event id and the
+  // payload hash. No subject, body, raw recipients, or secrets are stored.
+  resendWebhookEvents: defineTable({
+    eventId: v.string(),
+    provider: v.literal('RESEND'),
+    providerSourceId: v.string(),
+    providerEventId: v.string(),
+    providerMessageId: v.string(),
+    payloadHash: v.string(),
+    eventType: resendEventTypeValidator,
+    systemId: resendSystemValidator,
+    scope: resendOwnershipScopeValidator,
+    tenantId: v.optional(v.string()),
+    environment: environmentValidator,
+    serviceId: v.string(),
+    ownershipId: v.string(),
+    correlationId: v.string(),
+    causationId: v.optional(v.string()),
+    idempotencyKey: v.string(),
+    occurredAt: v.number(),
+    receivedAt: v.number(),
+    recipientDomain: v.optional(v.string()),
+    normalizedJson: v.string(),
+    status: resendWebhookStatusValidator,
+    forwardStatus: resendForwardStatusValidator,
+    destinationEndpointId: v.optional(v.string()),
+    deliveryId: v.optional(v.string()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+    expiresAt: v.optional(v.number()),
+  })
+    .index('by_eventId', ['eventId'])
+    .index('by_provider_event', ['provider', 'providerSourceId', 'providerEventId'])
+    .index('by_provider_message', ['providerSourceId', 'providerMessageId'])
+    .index('by_status', ['status'])
+    .index('by_serviceId', ['serviceId'])
+    .index('by_systemId', ['systemId'])
+    .index('by_environment', ['environment'])
+    .index('by_expiresAt', ['expiresAt']),
+
+  // Bounded durable pending/quarantine records. Handles the webhook-before-
+  // registration race (HELD, reconciled when ownership arrives), revoked or
+  // expired ownership, environment/domain/system/tenant mismatches, and
+  // conflicting same-id different-body deliveries (QUARANTINED / CONFLICT).
+  resendWebhookQuarantine: defineTable({
+    quarantineId: v.string(),
+    provider: v.literal('RESEND'),
+    providerSourceId: v.string(),
+    providerEventId: v.string(),
+    providerMessageId: v.string(),
+    payloadHash: v.string(),
+    eventType: resendEventTypeValidator,
+    senderDomain: v.string(),
+    occurredAt: v.number(),
+    receivedAt: v.number(),
+    recipientDomain: v.optional(v.string()),
+    environment: environmentValidator,
+    reason: resendQuarantineReasonValidator,
+    status: resendQuarantineStatusValidator,
+    serviceId: v.optional(v.string()),
+    resolvedEventId: v.optional(v.string()),
+    resolvedAt: v.optional(v.number()),
+    complianceClaim: v.literal('NONE'),
+    certificationClaim: v.literal('NONE'),
+    expiresAt: v.optional(v.number()),
+  })
+    .index('by_quarantineId', ['quarantineId'])
+    .index('by_provider_event', ['provider', 'providerSourceId', 'providerEventId'])
+    .index('by_provider_message', ['providerSourceId', 'providerMessageId'])
+    .index('by_status', ['status'])
+    .index('by_environment', ['environment'])
+    .index('by_expiresAt', ['expiresAt']),
 });
