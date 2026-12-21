@@ -92,6 +92,52 @@ export const configSchema = z.object({
   API_HUB_DEV_CREDENTIAL_SECRET: z.string().optional(),
   /** Per-request timeout for the DEVELOPMENT boundary HTTP calls. */
   API_HUB_DEV_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+
+  // -------------------------------------------------------------------------
+  // Compliance Core INVOCATION CONTRACT (PM finding 2).
+  //
+  // The Hub must never ASSUME a Core path. The vendored Core service contract
+  // declares a CONVEX_SERVICE_FUNCTION surface (its entrypoints are
+  // `service.*` identifiers, not URLs), so there is NO default HTTP path and
+  // `/v1/governed` is NOT assumed. An HTTP gateway surface is usable only when
+  // the Core owner has explicitly confirmed it (`..._CONTRACT_CONFIRMED=true`)
+  // AND every path is supplied. Until then the boundary fails closed and the
+  // work is preserved as HELD.
+  // -------------------------------------------------------------------------
+  /** True ONLY when the Core owner has confirmed this invocation surface. */
+  API_HUB_DEV_CORE_CONTRACT_CONFIRMED: booleanFlag(false),
+  /** Surface the Core owner confirmed for this environment. */
+  API_HUB_DEV_CORE_SURFACE: z
+    .enum(['HTTP_GATEWAY', 'CONVEX_SERVICE_FUNCTION'])
+    .default('HTTP_GATEWAY'),
+  /** Environment the confirmed Core endpoint serves (defaults to API_HUB_ENV). */
+  API_HUB_DEV_CORE_ENVIRONMENT: z.enum(['DEVELOPMENT', 'PREVIEW', 'PRODUCTION']).optional(),
+  /** Core contract version the confirmed endpoint serves. */
+  API_HUB_DEV_CORE_CONTRACT_VERSION: z.string().default('1.0.0'),
+  /** Governed API version the confirmed endpoint serves. */
+  API_HUB_DEV_CORE_API_VERSION: z.string().default('v1'),
+  /** Explicit governed invocation path (no default; required for HTTP_GATEWAY). */
+  API_HUB_DEV_CORE_INVOKE_PATH: z.string().optional(),
+  /** Explicit health path (no default; required for HTTP_GATEWAY). */
+  API_HUB_DEV_CORE_HEALTH_PATH: z.string().optional(),
+  /** Explicit readiness path (no default; required for HTTP_GATEWAY). */
+  API_HUB_DEV_CORE_READINESS_PATH: z.string().optional(),
+  /** Directory holding the vendored Core service contract (trusted config). */
+  API_HUB_DEV_CORE_CONTRACT_DIR: z.string().optional(),
+  /** Expected issuer service identity of the signed Core receipt. */
+  API_HUB_DEV_CORE_RECEIPT_ISSUER: z.string().optional(),
+  /** Shared verification secret for the signed Core receipt (secret; env only). */
+  API_HUB_DEV_CORE_RECEIPT_SECRET: z.string().optional(),
+  /** Optional pinned key id for the Core receipt signing key. */
+  API_HUB_DEV_CORE_RECEIPT_KEY_ID: z.string().optional(),
+  /**
+   * Approved originating service identities, as a JSON array of
+   * `{ "serviceIdentityId": string, "tenantIds": string[] }`. Trusted
+   * configuration: it authorizes which originating products/tenants this Hub
+   * may relay to the Core. Omitted means single-identity mode (the envelope
+   * identity must equal the Hub's own Core principal).
+   */
+  API_HUB_DEV_ORIGINATING_IDENTITIES: z.string().optional(),
   /** Authenticated Hub-internal signed-receipt endpoint (optional). */
   API_HUB_DEV_RECEIPTS_URL: z.string().optional(),
   /**

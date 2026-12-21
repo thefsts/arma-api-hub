@@ -51,6 +51,18 @@ import type {
   TransportHealth,
   TransportResult,
 } from '@arma/compliance-core-client';
+import {
+  createCoreServiceTransport,
+  loadCoreServiceContract,
+  type CoreEndpointContract,
+  type CoreEnvironment,
+  type CoreInvocationOutcome,
+  type CoreInvocationRequest,
+  type CoreOriginatingBinding,
+  type CoreServiceInvoker,
+  type CoreSurfaceKind,
+  type ReceiptVerificationConfig,
+} from '@arma/compliance-core-client';
 import type { GovernedBoundary } from './composition.js';
 import type { GovernedDispatchJobPayload, ReceiptRecorder } from './governedDispatch.js';
 import type { Job, Queue } from './queue.js';
@@ -61,23 +73,6 @@ const ROUTING_DISPOSITIONS: readonly RoutingDisposition[] = [
   'HELD',
   'CLEAN_RETRYABLE',
   'AMBIGUOUS',
-];
-
-const API_ERROR_CLASSES: readonly ApiError['errorClass'][] = [
-  'AUTHENTICATION',
-  'AUTHORIZATION',
-  'VERSION',
-  'INPUT',
-  'NOT_FOUND',
-  'STATE',
-  'IDEMPOTENCY',
-  'REPLAY',
-  'RATE_LIMIT',
-  'DOWNSTREAM',
-  'PERSISTENCE',
-  'TRANSPORT',
-  'UNAVAILABLE',
-  'POLICY',
 ];
 
 const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,63}$/;
@@ -118,6 +113,54 @@ export interface DevelopmentBoundaryConfig {
   readonly credentialAlgorithm: string;
   readonly credentialSecret: string;
   readonly timeoutMs: number;
+  /**
+   * The Compliance Core INVOCATION CONTRACT as confirmed by the Core owner
+   * (PM finding 2). The Hub never assumes a Core path.
+   */
+  readonly coreContract: DevelopmentCoreContractConfig;
+}
+
+/**
+ * The Core invocation contract as confirmed by the Core owner.
+ *
+ * PM finding 2: the previous boundary POSTed to an ASSUMED
+ * `${coreEndpoint}` + a hardcoded governed path. The vendored Core service
+ * contract declares a CONVEX_SERVICE_FUNCTION surface — its entrypoints are
+ * `service.*` identifiers, not URLs, and `detectCoreSurfaceDeclaration` reports
+ * `httpEndpointsDeclared: false`. That path was therefore invented, not
+ * contracted. This structure carries the contract the owner has actually
+ * confirmed; anything less than a confirmed surface with explicit paths is
+ * UNCONFIRMED and the boundary fails closed while preserving the work as HELD.
+ */
+export interface DevelopmentCoreContractConfig {
+  /** True ONLY when the Core owner has confirmed this surface out-of-band. */
+  readonly confirmed: boolean;
+  /** Which surface the Core owner confirmed. */
+  readonly surface: CoreSurfaceKind;
+  /** The single environment this endpoint serves. */
+  readonly environment: CoreEnvironment;
+  /** Absolute base URL of the Core boundary (no trailing slash). */
+  readonly baseUrl: string;
+  /** Explicit governed invocation path. No default. */
+  readonly invokePath?: string;
+  /** Explicit health path. No default. */
+  readonly healthPath?: string;
+  /** Explicit readiness path. No default. */
+  readonly readinessPath?: string;
+  /** Core contract version the confirmed endpoint serves. */
+  readonly contractVersion: string;
+  /** Governed API version the confirmed endpoint serves. */
+  readonly apiVersion: string;
+  /** Directory holding the vendored Core service contract (trusted config). */
+  readonly contractDir?: string;
+  /** Expected issuer of the signed Core receipt. */
+  readonly receiptIssuer?: string;
+  /** Shared verification secret for the signed Core receipt (never logged). */
+  readonly receiptSecret?: string;
+  /** Optional pinned key id for the Core receipt signing key. */
+  readonly receiptKeyId?: string;
+  /** Approved originating identities bound to approved tenants. */
+  readonly approvedOriginatingIdentities?: readonly CoreOriginatingBinding[];
 }
 
 export interface DevelopmentBoundaryDeps extends DevelopmentBoundaryConfig {
@@ -150,10 +193,6 @@ async function fetchWithTimeout(
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
-}
-
 function makeApiError(
   error: string,
   errorClass: ApiError['errorClass'],
@@ -167,41 +206,6 @@ function makeApiError(
     retryable,
     requestId,
   };
-}
-
-/** Parse a Core error body if it is a valid ApiError; otherwise synthesize one. */
-function parseCoreError(text: string, requestId: string, retryable: boolean): ApiError {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (typeof parsed === 'object' && parsed !== null) {
-      const record = parsed as Record<string, unknown>;
-      const error = record['error'];
-      const errorClass = record['errorClass'];
-      if (
-        typeof error === 'string' &&
-        ERROR_CODE_PATTERN.test(error) &&
-        typeof errorClass === 'string' &&
-        (API_ERROR_CLASSES as readonly string[]).includes(errorClass)
-      ) {
-        return {
-          schemaVersion: '1.0.0',
-          error,
-          errorClass: errorClass as ApiError['errorClass'],
-          retryable:
-            typeof record['retryable'] === 'boolean' ? (record['retryable'] as boolean) : retryable,
-          requestId,
-        };
-      }
-    }
-  } catch {
-    // Fall through to a synthesized error.
-  }
-  return makeApiError(
-    retryable ? 'CORE_UNAVAILABLE' : 'CORE_REJECTED',
-    retryable ? 'UNAVAILABLE' : 'DOWNSTREAM',
-    retryable,
-    requestId,
-  );
 }
 
 /** Validate a routing-gate response. Anything malformed fails closed (throws). */
@@ -265,6 +269,209 @@ export function parseRoutingDecision(value: unknown): RoutingDecision {
 }
 
 // ---------------------------------------------------------------------------
+// Compliance Core transport (contract-backed; PM finding 2).
+// ---------------------------------------------------------------------------
+
+/**
+ * A FAIL-CLOSED transport used when the Core invocation contract is not
+ * confirmed. It never guesses an endpoint, never fabricates success, and — the
+ * point of the HELD disposition — it PRESERVES the work: the durable job is
+ * held (not dead-lettered, no retry budget consumed) and can resume once the
+ * Core owner confirms the contract.
+ */
+function heldCoreTransport(reason: string): ComplianceCoreTransport {
+  const failure = (signed: GovernedRequest): TransportResult => ({
+    ok: false,
+    error: {
+      ...makeApiError('CORE_ENDPOINT_UNCONFIRMED', 'UNAVAILABLE', false, signed.requestId),
+      message: `Compliance Core invocation contract unconfirmed: ${reason}`.slice(0, 256),
+    },
+    retryable: false,
+    disposition: 'HELD',
+  });
+  return {
+    async forward(signed: GovernedRequest): Promise<TransportResult> {
+      return failure(signed);
+    },
+    async health(): Promise<TransportHealth> {
+      return { status: 'UNAVAILABLE', killSwitchEngaged: true, contractVersion: null };
+    },
+  };
+}
+
+/** Extract a bounded Core failure code from an error body; never echo garbage. */
+function extractCoreFailureCode(text: string): string {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === 'object' && parsed !== null) {
+      const error = (parsed as Record<string, unknown>)['error'];
+      if (typeof error === 'string' && ERROR_CODE_PATTERN.test(error)) return error;
+    }
+  } catch {
+    // Fall through to the bounded safe code.
+  }
+  return 'INTERNAL_FAILURE';
+}
+
+/**
+ * Build the Hub->Core transport.
+ *
+ * PM finding 2: the older implementation POSTed to an ASSUMED
+ * `${coreEndpoint}` + a hardcoded governed path. The Core contract declares no
+ * HTTP surface, so that path was invented rather than contracted. This builder uses
+ * the approved contract-backed transport (`createCoreServiceTransport`) and
+ * NEVER guesses an endpoint:
+ *
+ *   * when the Core owner has not confirmed the invocation contract, or the
+ *     declared contract cannot be loaded, or the receipt verification material
+ *     is missing, the boundary returns a FAIL-CLOSED transport that reports
+ *     HELD — the work is preserved (never dead-lettered, no retry budget
+ *     consumed) and can resume once the contract is confirmed;
+ *   * when the contract IS confirmed, the approved transport validates the
+ *     endpoint contract, the declared contract/api versions, the permitted
+ *     entrypoints, the originating-identity bindings, and the SIGNED RECEIPT
+ *     the Core returns (a 2xx that is not a verifiable, request-bound receipt
+ *     is rejected, never treated as success).
+ *
+ * The egress seam is an injected `CoreServiceInvoker`; the credential secret is
+ * resolved Hub-side and never leaves the worker.
+ */
+export function buildCoreTransport(
+  deps: DevelopmentBoundaryDeps,
+  resolveCredential: (reference: string) => Promise<ResolvedCredential>,
+): ComplianceCoreTransport {
+  const contract = deps.coreContract;
+  const fetchImpl = deps.fetchImpl ?? fetch;
+
+  if (contract.confirmed !== true) {
+    return heldCoreTransport('CORE_ENDPOINT_UNCONFIRMED');
+  }
+  if (contract.surface === 'HTTP_GATEWAY') {
+    for (const [name, value] of [
+      ['invokePath', contract.invokePath],
+      ['healthPath', contract.healthPath],
+      ['readinessPath', contract.readinessPath],
+    ] as const) {
+      if (typeof value !== 'string' || !value.startsWith('/')) {
+        return heldCoreTransport(`CORE_ENDPOINT_PATH_MISSING:${name}`);
+      }
+    }
+  }
+  if (typeof contract.contractDir !== 'string' || contract.contractDir.trim().length === 0) {
+    return heldCoreTransport('CORE_CONTRACT_DIR_MISSING');
+  }
+  let declaredContract: ReturnType<typeof loadCoreServiceContract>;
+  try {
+    declaredContract = loadCoreServiceContract(contract.contractDir);
+  } catch {
+    return heldCoreTransport('CORE_CONTRACT_UNREADABLE');
+  }
+  if (
+    typeof contract.receiptIssuer !== 'string' ||
+    contract.receiptIssuer.trim().length === 0 ||
+    typeof contract.receiptSecret !== 'string' ||
+    contract.receiptSecret.length === 0
+  ) {
+    return heldCoreTransport('CORE_RECEIPT_VERIFICATION_MISSING');
+  }
+  const receiptVerification: ReceiptVerificationConfig = {
+    expectedIssuer: contract.receiptIssuer,
+    secret: contract.receiptSecret,
+    ...(contract.receiptKeyId !== undefined ? { expectedKeyId: contract.receiptKeyId } : {}),
+  };
+
+  const endpoint: CoreEndpointContract = {
+    surface: contract.surface,
+    confirmed: true,
+    environment: contract.environment,
+    baseUrl: contract.baseUrl,
+    ...(contract.invokePath !== undefined ? { invokePath: contract.invokePath } : {}),
+    ...(contract.healthPath !== undefined ? { healthPath: contract.healthPath } : {}),
+    ...(contract.readinessPath !== undefined ? { readinessPath: contract.readinessPath } : {}),
+    contractVersion: contract.contractVersion,
+    apiVersion: contract.apiVersion,
+    // The Hub's own authenticated principal presented to the Core.
+    serviceIdentityId: deps.serviceIdentity,
+    credentialReference: deps.credentialReference,
+  };
+
+  const invoker: CoreServiceInvoker = async (
+    request: CoreInvocationRequest,
+  ): Promise<CoreInvocationOutcome> => {
+    const path =
+      request.kind === 'invoke'
+        ? contract.invokePath
+        : request.kind === 'health'
+          ? contract.healthPath
+          : contract.readinessPath;
+    if (typeof path !== 'string' || !path.startsWith('/')) {
+      throw new Error('CORE_ENDPOINT_PATH_MISSING');
+    }
+    // Resolve the credential reference Hub-side. A reference mismatch throws
+    // (CREDENTIAL_REFERENCE_MISMATCH) and the transport reports AMBIGUOUS —
+    // the request never reaches the Core. The secret is never transmitted.
+    const credential = await resolveCredential(request.credentialReference);
+    const headers: Record<string, string> = {
+      'x-arma-service-identity': request.serviceIdentityId,
+      'x-arma-credential-key-id': credential.keyId,
+      'x-arma-credential-algorithm': credential.algorithm,
+      'x-arma-request-id': request.requestId,
+      'x-arma-correlation-id': request.correlationId,
+      'x-arma-entrypoint': request.entrypoint,
+    };
+    if (request.originatingServiceIdentityId !== undefined) {
+      headers['x-arma-originating-service-identity'] = request.originatingServiceIdentityId;
+    }
+    if (request.tenantId !== undefined) {
+      headers['x-arma-tenant-id'] = request.tenantId;
+    }
+    const init: RequestInit =
+      request.kind === 'invoke'
+        ? {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              entrypoint: request.entrypoint,
+              signed: request.signed,
+              governedBody: request.governedBody,
+            }),
+          }
+        : { method: 'GET', headers };
+    const response = await fetchWithTimeout(
+      fetchImpl,
+      `${contract.baseUrl}${path}`,
+      init,
+      deps.timeoutMs,
+    );
+    const text = await response.text();
+    if (response.ok) {
+      return { ok: true, body: text };
+    }
+    return { ok: false, code: extractCoreFailureCode(text), httpStatus: response.status };
+  };
+
+  try {
+    return createCoreServiceTransport({
+      endpoint,
+      invoker,
+      declaredContract,
+      entrypoints: declaredContract.entrypoints,
+      ...(contract.approvedOriginatingIdentities !== undefined
+        ? { approvedOriginatingIdentities: contract.approvedOriginatingIdentities }
+        : {}),
+      receiptVerification,
+      timeoutMs: deps.timeoutMs,
+    });
+  } catch (error) {
+    const code =
+      error instanceof Error && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : 'CORE_ENDPOINT_CONTRACT_INVALID';
+    return heldCoreTransport(code);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // DEVELOPMENT boundary factory.
 // ---------------------------------------------------------------------------
 
@@ -321,118 +528,8 @@ export function createDevelopmentBoundary(deps: DevelopmentBoundaryDeps): Govern
     };
   };
 
-  const transport: ComplianceCoreTransport = {
-    async forward(
-      signed: GovernedRequest,
-      governedBody: string,
-      credential?: ResolvedCredential,
-    ): Promise<TransportResult> {
-      if (credential === undefined) {
-        return {
-          ok: false,
-          error: makeApiError('CREDENTIAL_UNRESOLVED', 'AUTHENTICATION', false, signed.requestId),
-          retryable: false,
-        };
-      }
-      let response: Response;
-      try {
-        response = await fetchWithTimeout(
-          fetchImpl,
-          `${deps.coreEndpoint}/v1/governed`,
-          {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-arma-service-identity': deps.serviceIdentity,
-              'x-arma-credential-key-id': credential.keyId,
-              'x-arma-credential-algorithm': credential.algorithm,
-              'x-arma-request-id': signed.requestId,
-              'x-arma-correlation-id': signed.correlationId,
-            },
-            body: JSON.stringify({ signed, governedBody }),
-          },
-          deps.timeoutMs,
-        );
-      } catch (error) {
-        // A timeout after the request may have been sent is AMBIGUOUS: the
-        // remote may have accepted. Never blindly retry. A connection error
-        // before the request is sent is clean-retryable.
-        if (isAbortError(error)) {
-          return {
-            ok: false,
-            error: makeApiError('CORE_TIMEOUT', 'TRANSPORT', false, signed.requestId),
-            retryable: false,
-            ambiguous: true,
-          };
-        }
-        return {
-          ok: false,
-          error: makeApiError('CORE_UNAVAILABLE', 'UNAVAILABLE', true, signed.requestId),
-          retryable: true,
-        };
-      }
-      let text: string;
-      try {
-        text = await response.text();
-      } catch {
-        // The response status was received but the body was lost; we cannot
-        // prove the remote did not accept, so treat as AMBIGUOUS.
-        return {
-          ok: false,
-          error: makeApiError('CORE_TRANSPORT_FAILED', 'TRANSPORT', false, signed.requestId),
-          retryable: false,
-          ambiguous: true,
-        };
-      }
-      if (response.ok) {
-        return { ok: true, body: text, correlationId: signed.correlationId };
-      }
-      const retryable = response.status === 429 || response.status >= 500;
-      return {
-        ok: false,
-        error: parseCoreError(text, signed.requestId, retryable),
-        retryable,
-      };
-    },
-    async health(): Promise<TransportHealth> {
-      try {
-        const response = await fetchWithTimeout(
-          fetchImpl,
-          `${deps.coreEndpoint}/health`,
-          {
-            method: 'GET',
-            headers: {
-              'x-arma-service-identity': deps.serviceIdentity,
-            },
-          },
-          deps.timeoutMs,
-        );
-        if (!response.ok) {
-          return { status: 'UNAVAILABLE', killSwitchEngaged: true, contractVersion: null };
-        }
-        const body: unknown = await response.json();
-        if (typeof body !== 'object' || body === null) {
-          return { status: 'UNAVAILABLE', killSwitchEngaged: true, contractVersion: null };
-        }
-        const record = body as Record<string, unknown>;
-        const status = record['status'];
-        const validStatus =
-          status === 'AVAILABLE' || status === 'DEGRADED' || status === 'UNAVAILABLE';
-        return {
-          status: validStatus ? status : 'UNAVAILABLE',
-          killSwitchEngaged: record['killSwitchEngaged'] === true,
-          contractVersion:
-            typeof record['contractVersion'] === 'string'
-              ? (record['contractVersion'] as string)
-              : null,
-        };
-      } catch {
-        // Fail closed: an unreachable health probe reports UNAVAILABLE with the
-        // kill switch treated as engaged until proven otherwise.
-        return { status: 'UNAVAILABLE', killSwitchEngaged: true, contractVersion: null };
-      }
-    },
-  };
+  // PM finding 2: the approved contract-backed transport. Never an assumed path.
+  const transport = buildCoreTransport(deps, resolveCredential);
 
   return {
     resolveRoute,
@@ -588,6 +685,45 @@ export function loadGovernedBoundary(config: ApiHubConfig): GovernedBoundary | n
       timeoutMs: config.API_HUB_DEV_REQUEST_TIMEOUT_MS,
     });
   }
+  // PM finding 2: the Core invocation contract is TRUSTED CONFIGURATION, never
+  // a caller assertion and never a default path. Anything the Core owner has
+  // not explicitly confirmed stays unconfirmed and the boundary fails closed
+  // (HELD, work preserved) rather than guessing an endpoint.
+  const coreEnvironment = (config.API_HUB_DEV_CORE_ENVIRONMENT ??
+    config.API_HUB_ENV.toUpperCase()) as CoreEnvironment;
+  const approvedOriginatingIdentities = parseOriginatingIdentities(
+    config.API_HUB_DEV_ORIGINATING_IDENTITIES,
+  );
+  const coreContract: DevelopmentCoreContractConfig = {
+    confirmed: config.API_HUB_DEV_CORE_CONTRACT_CONFIRMED === true,
+    surface: config.API_HUB_DEV_CORE_SURFACE,
+    environment: coreEnvironment,
+    baseUrl: coreEndpoint,
+    ...(config.API_HUB_DEV_CORE_INVOKE_PATH !== undefined
+      ? { invokePath: config.API_HUB_DEV_CORE_INVOKE_PATH }
+      : {}),
+    ...(config.API_HUB_DEV_CORE_HEALTH_PATH !== undefined
+      ? { healthPath: config.API_HUB_DEV_CORE_HEALTH_PATH }
+      : {}),
+    ...(config.API_HUB_DEV_CORE_READINESS_PATH !== undefined
+      ? { readinessPath: config.API_HUB_DEV_CORE_READINESS_PATH }
+      : {}),
+    contractVersion: config.API_HUB_DEV_CORE_CONTRACT_VERSION,
+    apiVersion: config.API_HUB_DEV_CORE_API_VERSION,
+    ...(config.API_HUB_DEV_CORE_CONTRACT_DIR !== undefined
+      ? { contractDir: config.API_HUB_DEV_CORE_CONTRACT_DIR }
+      : {}),
+    ...(config.API_HUB_DEV_CORE_RECEIPT_ISSUER !== undefined
+      ? { receiptIssuer: config.API_HUB_DEV_CORE_RECEIPT_ISSUER }
+      : {}),
+    ...(config.API_HUB_DEV_CORE_RECEIPT_SECRET !== undefined
+      ? { receiptSecret: config.API_HUB_DEV_CORE_RECEIPT_SECRET }
+      : {}),
+    ...(config.API_HUB_DEV_CORE_RECEIPT_KEY_ID !== undefined
+      ? { receiptKeyId: config.API_HUB_DEV_CORE_RECEIPT_KEY_ID }
+      : {}),
+    ...(approvedOriginatingIdentities !== undefined ? { approvedOriginatingIdentities } : {}),
+  };
   return createDevelopmentBoundary({
     routingGateUrl,
     coreEndpoint,
@@ -598,8 +734,55 @@ export function loadGovernedBoundary(config: ApiHubConfig): GovernedBoundary | n
     credentialAlgorithm: config.API_HUB_DEV_CREDENTIAL_ALGORITHM,
     credentialSecret,
     timeoutMs: config.API_HUB_DEV_REQUEST_TIMEOUT_MS,
+    coreContract,
     ...(receipts !== undefined ? { receipts } : {}),
   });
+}
+
+/**
+ * Parse the approved originating-identity bindings from trusted configuration.
+ * A malformed value fails LOUDLY at startup (it is explicit operator config),
+ * rather than silently degrading to single-identity mode.
+ */
+function parseOriginatingIdentities(
+  raw: string | undefined,
+): readonly CoreOriginatingBinding[] | undefined {
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(
+      'CONFIG_INVALID: API_HUB_DEV_ORIGINATING_IDENTITIES must be a JSON array of {serviceIdentityId, tenantIds}',
+    );
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(
+      'CONFIG_INVALID: API_HUB_DEV_ORIGINATING_IDENTITIES must be a JSON array of {serviceIdentityId, tenantIds}',
+    );
+  }
+  const bindings: CoreOriginatingBinding[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== 'object' || entry === null) {
+      throw new Error('CONFIG_INVALID: API_HUB_DEV_ORIGINATING_IDENTITIES entries must be objects');
+    }
+    const record = entry as Record<string, unknown>;
+    const serviceIdentityId = record['serviceIdentityId'];
+    const tenantIds = record['tenantIds'];
+    if (
+      typeof serviceIdentityId !== 'string' ||
+      serviceIdentityId.trim().length === 0 ||
+      !Array.isArray(tenantIds) ||
+      tenantIds.length === 0 ||
+      tenantIds.some((t) => typeof t !== 'string' || t.trim().length === 0)
+    ) {
+      throw new Error(
+        'CONFIG_INVALID: API_HUB_DEV_ORIGINATING_IDENTITIES entries require a serviceIdentityId and a non-empty tenantIds array',
+      );
+    }
+    bindings.push({ serviceIdentityId, tenantIds: tenantIds as string[] });
+  }
+  return bindings;
 }
 
 // ---------------------------------------------------------------------------
