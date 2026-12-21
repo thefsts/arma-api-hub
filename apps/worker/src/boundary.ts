@@ -625,6 +625,12 @@ export interface HttpQueueDeps {
  */
 export class HttpDurableQueue<T = unknown> implements Queue<T> {
   private readonly fetchImpl: typeof fetch;
+  /**
+   * DQ-07: the per-reservation lease generation learned from `reserve`, keyed
+   * by job id. Presented on every fenced transition so a superseded reservation
+   * (even by the same worker identity) is rejected.
+   */
+  private readonly leaseGenerations = new Map<string, number>();
 
   constructor(private readonly deps: HttpQueueDeps) {
     this.fetchImpl = deps.fetchImpl ?? fetch;
@@ -671,16 +677,29 @@ export class HttpDurableQueue<T = unknown> implements Queue<T> {
     });
     if (typeof result !== 'object' || result === null) return null;
     const record = result as Record<string, unknown>;
-    return record['job'] === undefined || record['job'] === null ? null : (record['job'] as Job<T>);
+    if (record['job'] === undefined || record['job'] === null) return null;
+    const job = record['job'] as Job<T>;
+    if (typeof job.leaseGeneration === 'number') {
+      this.leaseGenerations.set(job.jobId, job.leaseGeneration);
+    }
+    return job;
   }
 
   /**
    * The lease fence this worker presents on every transition. A job leased to
    * a different worker is rejected, so a stale worker whose lease expired and
-   * was reclaimed cannot clobber the new owner's work.
+   * was reclaimed cannot clobber the new owner's work. The per-reservation
+   * generation token (DQ-07) is included when known so a superseded reservation
+   * by the SAME worker is also rejected.
    */
-  private fence(): { leaseOwner?: string } {
-    return this.deps.leaseOwner !== undefined ? { leaseOwner: this.deps.leaseOwner } : {};
+  private fence(jobId?: string): { leaseOwner?: string; leaseGeneration?: number } {
+    const out: { leaseOwner?: string; leaseGeneration?: number } = {};
+    if (this.deps.leaseOwner !== undefined) out.leaseOwner = this.deps.leaseOwner;
+    if (jobId !== undefined) {
+      const generation = this.leaseGenerations.get(jobId);
+      if (generation !== undefined) out.leaseGeneration = generation;
+    }
+    return out;
   }
 
   /**
@@ -695,24 +714,24 @@ export class HttpDurableQueue<T = unknown> implements Queue<T> {
       jobId: job.jobId,
       attempt: job.attempt,
       availableAt: job.availableAt,
-      ...this.fence(),
+      ...this.fence(job.jobId),
     });
   }
 
   async ack(jobId: string): Promise<void> {
-    await this.call('/ack', { jobId, ...this.fence() });
+    await this.call('/ack', { jobId, ...this.fence(jobId) });
   }
 
   async deadLetter(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/dead-letter', { jobId: job.jobId, reason, ...this.fence() });
+    await this.call('/dead-letter', { jobId: job.jobId, reason, ...this.fence(job.jobId) });
   }
 
   async hold(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/hold', { jobId: job.jobId, reason, ...this.fence() });
+    await this.call('/hold', { jobId: job.jobId, reason, ...this.fence(job.jobId) });
   }
 
   async holdForReconciliation(job: Job<T>, reason: string): Promise<void> {
-    await this.call('/reconcile', { jobId: job.jobId, reason, ...this.fence() });
+    await this.call('/reconcile', { jobId: job.jobId, reason, ...this.fence(job.jobId) });
   }
 
   async release(now: number): Promise<number> {

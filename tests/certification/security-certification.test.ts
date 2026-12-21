@@ -323,9 +323,9 @@ describe('security certification: credentials', () => {
     expect(result.body['disposition']).toBe('TERMINAL');
   });
 
-  // CONFIRMED DEFECT SEC-01 (see docs/qa/DEFECT-REGISTER.md).
-  // The routing authority only checks for a REVOKED credentialVersions row; a
-  // credential reference with NO provisioned credential row at all is admitted.
+  // RESOLVED DEFECT SEC-01 (see docs/qa/DEFECT-REGISTER.md).
+  // The routing authority now requires an ACTIVE provisioned credentialVersions
+  // row; a credential reference with NO provisioned credential row is denied.
   it('denies when the credential reference has no provisioned credential version', async () => {
     const t = setup();
     await seedActiveOnboarding(t);
@@ -579,9 +579,9 @@ describe('security certification: queue boundary fail-closed', () => {
     expect(result.body['error']).toBe('INVALID_PARTITION');
   });
 
-  // CONFIRMED DEFECT SEC-02 (see docs/qa/DEFECT-REGISTER.md).
-  // A non-positive leaseMs is not validated at the HTTP boundary; the mutation
-  // throws an unhandled ConvexError (HTTP 500) instead of a bounded 4xx.
+  // RESOLVED DEFECT SEC-02 (see docs/qa/DEFECT-REGISTER.md).
+  // A non-positive leaseMs is now validated at the HTTP boundary and returns a
+  // bounded 4xx instead of an unhandled ConvexError (HTTP 500).
   it('rejects a non-positive lease with a bounded 4xx', async () => {
     const t = setup();
     await enqueueJob(t);

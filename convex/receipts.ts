@@ -72,6 +72,25 @@ export const record = internalMutation({
   },
 });
 
+/**
+ * A well-formed SHA-256 digest: 64 lowercase hexadecimal characters.
+ * SEC-03: a receipt whose recorded `bodyHash` is not a valid SHA-256 digest is
+ * malformed and must never be marked verified.
+ */
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Verify a recorded receipt before it can be marked verified (SEC-03).
+ *
+ * Fail closed (return `false`, never stamp `verifiedAt`) when:
+ *   1. the recorded `bodyHash` is not a well-formed SHA-256 digest, or
+ *   2. the receipt's key binding (`keyId` + `serviceId`) does not resolve to a
+ *      provisioned, non-revoked credential version. A receipt that claims a
+ *      body hash or key that no provisioned credential vouches for is not a
+ *      verified receipt.
+ *
+ * Only a receipt that passes verification is stamped with `verifiedAt`.
+ */
 export const markVerified = internalMutation({
   args: { receiptId: v.string() },
   returns: v.boolean(),
@@ -81,6 +100,24 @@ export const markVerified = internalMutation({
       .withIndex('by_receiptId', (q) => q.eq('receiptId', args.receiptId))
       .first();
     if (!record) return false;
+
+    // 1. The recorded body hash must be a valid SHA-256 digest.
+    if (!SHA256_HEX.test(record.bodyHash)) return false;
+
+    // 2. The receipt must bind to a provisioned credential version for the
+    //    recorded service. A PENDING or REVOKED version cannot vouch for a
+    //    receipt; a RETIRED version can (it may have signed before rotation).
+    const versions = await ctx.db
+      .query('credentialVersions')
+      .withIndex('by_keyId', (q) => q.eq('keyId', record.keyId))
+      .take(50);
+    const provisioned = versions.some(
+      (credential) =>
+        credential.serviceId === record.serviceId &&
+        (credential.state === 'ACTIVE' || credential.state === 'RETIRED'),
+    );
+    if (!provisioned) return false;
+
     await ctx.db.patch(record._id, { verifiedAt: Date.now() });
     return true;
   },

@@ -19,9 +19,9 @@
 //   * evidence tampering and secret leakage.
 //
 // All tenants, identities, tokens and credentials are SYNTHETIC DEVELOPMENT
-// values. Tests marked `it.fails` are CONFIRMED DEFECTS — see
-// `docs/qa/DEFECT-REGISTER.md`. `it.fails` states the REQUIRED behaviour; it
-// turns red the day the defect is fixed, prompting removal of the marker.
+// values. Confirmed defects (see `docs/qa/DEFECT-REGISTER.md`) are encoded as
+// ordinary passing tests asserting the REQUIRED behaviour; each repaired defect
+// is annotated `RESOLVED DEFECT <id>` with the assertions unchanged.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -384,11 +384,12 @@ describe('expanded security: credential lifecycle', () => {
     expect(result.body['allowed']).toBe(true);
   });
 
-  // CONFIRMED DEFECT SEC-04 (see docs/qa/DEFECT-REGISTER.md).
-  // `credentials.activate` patches a REVOKED version back to ACTIVE with no
-  // guard, so a revoked credential can be un-revoked, defeating the routing
-  // authority's "revocation is permanent" guarantee.
-  it.fails('revoking a credential is permanent: a later activation cannot restore it', async () => {
+  // RESOLVED DEFECT SEC-04 (see docs/qa/DEFECT-REGISTER.md).
+  // `credentials.activate` and `credentials.retire` now fail closed on a
+  // REVOKED version: revocation is a TERMINAL state, so a revoked credential
+  // can no longer be un-revoked, preserving the routing authority's
+  // "revocation is permanent" guarantee.
+  it('revoking a credential is permanent: a later activation cannot restore it', async () => {
     const t = await routedBackend();
     await t.mutation(internal.credentials.revoke, {
       keyId: CRED_REF,
@@ -435,46 +436,40 @@ describe('expanded security: receipts', () => {
     expect(verified).toBe(false);
   });
 
-  // CONFIRMED DEFECT SEC-03 (see docs/qa/DEFECT-REGISTER.md).
-  // `markVerified` patches `verifiedAt` without verifying the signature or the
-  // body hash; a receipt recorded with a malformed (non-SHA-256) body hash is
-  // still marked verified.
-  it.fails(
-    'refuses to mark a receipt verified when its body hash is not a valid SHA-256 digest',
-    async () => {
-      const t = setup();
-      const receiptId = (await t.mutation(internal.receipts.record, {
-        receiptId: 'rcp-forged-0001',
-        eventId: 'evt-forged-0001',
-        serviceId: ROUTING_IDENTITY,
-        signatureAlgorithm: 'HMAC-SHA256',
-        keyId: CRED_REF,
-        bodyHash: 'not-a-sha256-digest',
-      })) as string;
-      const verified = await t.mutation(internal.receipts.markVerified, { receiptId });
-      expect(verified).toBe(false);
-    },
-  );
+  // RESOLVED DEFECT SEC-03 (see docs/qa/DEFECT-REGISTER.md).
+  // `markVerified` now fails closed unless the recorded body hash is a valid
+  // SHA-256 digest and the receipt binds to a provisioned credential version
+  // for its service; a receipt with a malformed body hash is never verified.
+  it('refuses to mark a receipt verified when its body hash is not a valid SHA-256 digest', async () => {
+    const t = setup();
+    const receiptId = (await t.mutation(internal.receipts.record, {
+      receiptId: 'rcp-forged-0001',
+      eventId: 'evt-forged-0001',
+      serviceId: ROUTING_IDENTITY,
+      signatureAlgorithm: 'HMAC-SHA256',
+      keyId: CRED_REF,
+      bodyHash: 'not-a-sha256-digest',
+    })) as string;
+    const verified = await t.mutation(internal.receipts.markVerified, { receiptId });
+    expect(verified).toBe(false);
+  });
 
-  // CONFIRMED DEFECT SEC-03 (same root cause): a mismatched body hash is not
-  // detected because no verification is performed.
-  it.fails(
-    'refuses to mark a receipt verified when its body hash mismatches the recorded body',
-    async () => {
-      const t = setup();
-      const receiptId = (await t.mutation(internal.receipts.record, {
-        receiptId: 'rcp-mismatch-0001',
-        eventId: 'evt-mismatch-0001',
-        serviceId: ROUTING_IDENTITY,
-        signatureAlgorithm: 'HMAC-SHA256',
-        keyId: CRED_REF,
-        bodyHash: 'd'.repeat(64),
-      })) as string;
-      // No expected-hash / signature check exists on the verification path.
-      const verified = await t.mutation(internal.receipts.markVerified, { receiptId });
-      expect(verified).toBe(false);
-    },
-  );
+  // RESOLVED DEFECT SEC-03 (same root cause): a mismatched body hash is
+  // rejected because verification is now performed before stamping `verifiedAt`.
+  it('refuses to mark a receipt verified when its body hash mismatches the recorded body', async () => {
+    const t = setup();
+    const receiptId = (await t.mutation(internal.receipts.record, {
+      receiptId: 'rcp-mismatch-0001',
+      eventId: 'evt-mismatch-0001',
+      serviceId: ROUTING_IDENTITY,
+      signatureAlgorithm: 'HMAC-SHA256',
+      keyId: CRED_REF,
+      bodyHash: 'd'.repeat(64),
+    })) as string;
+    // No expected-hash / signature check exists on the verification path.
+    const verified = await t.mutation(internal.receipts.markVerified, { receiptId });
+    expect(verified).toBe(false);
+  });
 });
 
 // ============================================================================
@@ -745,12 +740,13 @@ describe('expanded security: same-worker stale reservation fences', () => {
     expect(stale.status).toBe(409);
   });
 
-  // CONFIRMED DEFECT DQ-07 (see docs/qa/DEFECT-REGISTER.md).
-  // The lease fence compares only the owner string, not a per-reservation
-  // generation. When the SAME worker re-reserves after its own lease expired,
-  // a stale transition from the superseded reservation is indistinguishable and
-  // is accepted.
-  it.fails('rejects a stale ack from a superseded reservation by the SAME worker', async () => {
+  // RESOLVED DEFECT DQ-07 (see docs/qa/DEFECT-REGISTER.md).
+  // Each reservation now carries a monotonic `leaseGeneration`. The fence
+  // rejects a mismatched generation, and rejects an owner-only fence once the
+  // same owner has re-reserved (ambiguous without the generation token). A
+  // stale transition from a superseded reservation by the SAME worker is now
+  // rejected with LEASE_FENCE_VIOLATION.
+  it('rejects a stale ack from a superseded reservation by the SAME worker', async () => {
     const t = setup();
     await enqueueJob(t);
     await reserveJob(t, { leaseOwner: 'worker-a', leaseMs: 1_000 });

@@ -59,6 +59,9 @@ const jobEnvelope = v.object({
   maxAttempts: v.number(),
   enqueuedAt: v.number(),
   availableAt: v.number(),
+  // DQ-07: the per-reservation generation token the worker must present on
+  // every fenced transition (ack / hold / dead-letter / reconcile / reschedule).
+  leaseGeneration: v.number(),
 });
 
 type JobEnvelope = {
@@ -69,17 +72,21 @@ type JobEnvelope = {
   maxAttempts: number;
   enqueuedAt: number;
   availableAt: number;
+  leaseGeneration: number;
 };
 
-function toEnvelope(row: {
-  jobId: string;
-  type: string;
-  payloadJson: string;
-  attempt: number;
-  maxAttempts: number;
-  enqueuedAt: number;
-  availableAt: number;
-}): JobEnvelope {
+function toEnvelope(
+  row: {
+    jobId: string;
+    type: string;
+    payloadJson: string;
+    attempt: number;
+    maxAttempts: number;
+    enqueuedAt: number;
+    availableAt: number;
+  },
+  leaseGeneration: number,
+): JobEnvelope {
   return {
     jobId: row.jobId,
     type: row.type,
@@ -88,6 +95,7 @@ function toEnvelope(row: {
     maxAttempts: row.maxAttempts,
     enqueuedAt: row.enqueuedAt,
     availableAt: row.availableAt,
+    leaseGeneration,
   };
 }
 
@@ -131,23 +139,68 @@ async function findByJobId(ctx: QueryCtx | MutationCtx, jobId: string) {
 }
 
 /**
- * Lease fencing. A job that is currently leased (IN_FLIGHT) may only be
- * transitioned by the worker that holds the lease. If the lease has expired
- * and been reclaimed by a different worker, the stale worker's transition is
- * rejected instead of clobbering the new owner's work.
+ * Lease fencing (DQ-07).
+ *
+ * A job that is currently leased (IN_FLIGHT) may only be transitioned by the
+ * worker that holds the CURRENT reservation. Each `reserve` is a distinct
+ * reservation generation; a worker whose lease expired and was re-reserved
+ * (even by the SAME worker identity) must not be able to acknowledge or mutate
+ * the job using the superseded reservation.
+ *
+ * Fence resolution:
+ *   * If the caller presents a `leaseGeneration`, it must equal the row's
+ *     current generation (and the owner, if presented, must match). A
+ *     superseded generation is rejected with CONFLICT regardless of whether
+ *     the `leaseOwner` string matches.
+ *   * If the caller presents ONLY `leaseOwner` (legacy/owner-only fence), the
+ *     owner must match the current owner. This is unambiguous ONLY when the
+ *     owner has not held a prior reservation of this job. When the same owner
+ *     string has been reused across reservations (`leaseOwnerReused`), an
+ *     owner-only fence cannot distinguish the superseded reservation from the
+ *     current one, so it is rejected: the generation token is required.
  *
  * A job that is NOT leased (READY / HELD / QUARANTINED) has no lease to fence,
  * so the check is a no-op.
  */
 function assertLeaseFence(
-  row: { jobId: string; status: JobQueueStatus; leaseOwner?: string },
+  row: {
+    jobId: string;
+    status: JobQueueStatus;
+    leaseOwner?: string;
+    leaseGeneration?: number;
+    leaseOwnerReused?: boolean;
+  },
   leaseOwner: string | undefined,
+  leaseGeneration: number | undefined,
 ): void {
   if (row.status !== 'IN_FLIGHT') return;
+
+  if (leaseGeneration !== undefined) {
+    const current = row.leaseGeneration ?? 0;
+    if (leaseGeneration !== current) {
+      fail('CONFLICT', 'LEASE_FENCE_VIOLATION: superseded reservation generation.', {
+        jobId: row.jobId,
+      });
+    }
+    if (leaseOwner !== undefined && row.leaseOwner !== leaseOwner) {
+      fail('CONFLICT', 'LEASE_FENCE_VIOLATION: lease owner mismatch.', {
+        jobId: row.jobId,
+      });
+    }
+    return;
+  }
+
   if (leaseOwner === undefined || row.leaseOwner !== leaseOwner) {
     fail('CONFLICT', 'Lease fence mismatch: the job is leased to a different owner.', {
       jobId: row.jobId,
     });
+  }
+  if (row.leaseOwnerReused === true) {
+    fail(
+      'CONFLICT',
+      'LEASE_FENCE_VIOLATION: reservation generation required for a reused lease owner.',
+      { jobId: row.jobId },
+    );
   }
 }
 
@@ -426,6 +479,7 @@ export const reschedule = internalMutation({
     attempt: v.number(),
     availableAt: v.number(),
     leaseOwner: v.optional(v.string()),
+    leaseGeneration: v.optional(v.number()),
     actor: v.string(),
   },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
@@ -434,6 +488,9 @@ export const reschedule = internalMutation({
     requireNonEmpty(args.actor, 'actor');
     requireNonNegativeInteger(args.attempt, 'attempt');
     requireNonNegativeInteger(args.availableAt, 'availableAt');
+    if (args.leaseGeneration !== undefined) {
+      requireNonNegativeInteger(args.leaseGeneration, 'leaseGeneration');
+    }
     const row = await findByJobId(ctx, args.jobId);
     if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
 
@@ -444,7 +501,7 @@ export const reschedule = internalMutation({
     }
 
     // Strict lease fence: only the current lease holder may reschedule.
-    assertLeaseFence(row, args.leaseOwner);
+    assertLeaseFence(row, args.leaseOwner, args.leaseGeneration);
 
     return await applyRetryTransition(ctx, row, {
       attempt: args.attempt,
@@ -614,12 +671,24 @@ export const reserve = internalMutation({
 
     if (candidate === null) return null;
 
+    // DQ-07: each reservation is a distinct generation. `leaseOwners` tracks
+    // every owner that has ever held this job; if the reserving owner is
+    // already in that set, an owner-only fence is ambiguous and the worker must
+    // present the generation token.
+    const priorOwners = candidate.leaseOwners ?? [];
+    const leaseGeneration = (candidate.leaseGeneration ?? 0) + 1;
+    const leaseOwnerReused = priorOwners.includes(args.leaseOwner);
+    const leaseOwners = leaseOwnerReused ? priorOwners : [...priorOwners, args.leaseOwner];
+
     // Atomic claim: the read and the patch are one serializable transaction, so
     // a second concurrent reserve cannot claim the same row.
     await ctx.db.patch(candidate._id, {
       status: 'IN_FLIGHT',
       leaseOwner: args.leaseOwner,
       leaseExpiresAt: now + args.leaseMs,
+      leaseGeneration,
+      leaseOwners,
+      leaseOwnerReused,
       reservedAt: now,
       reason: undefined,
       updatedAt: now,
@@ -639,24 +708,32 @@ export const reserve = internalMutation({
       },
     });
 
-    return { job: toEnvelope(candidate) };
+    return { job: toEnvelope(candidate, leaseGeneration) };
   },
 });
 
 // --- ack --------------------------------------------------------------------
 
 export const ack = internalMutation({
-  args: { jobId: v.string(), leaseOwner: v.optional(v.string()), actor: v.string() },
+  args: {
+    jobId: v.string(),
+    leaseOwner: v.optional(v.string()),
+    leaseGeneration: v.optional(v.number()),
+    actor: v.string(),
+  },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
   handler: async (ctx, args) => {
     requireNonEmpty(args.jobId, 'jobId');
     requireNonEmpty(args.actor, 'actor');
+    if (args.leaseGeneration !== undefined) {
+      requireNonNegativeInteger(args.leaseGeneration, 'leaseGeneration');
+    }
     const row = await findByJobId(ctx, args.jobId);
     if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
     if (row.status !== 'IN_FLIGHT') {
       fail('CONFLICT', 'Only an in-flight job can be acknowledged.', { jobId: args.jobId });
     }
-    assertLeaseFence(row, args.leaseOwner);
+    assertLeaseFence(row, args.leaseOwner, args.leaseGeneration);
     const now = Date.now();
     await ctx.db.patch(row._id, {
       status: 'ACKED',
@@ -684,6 +761,7 @@ export const deadLetter = internalMutation({
     jobId: v.string(),
     reason: v.string(),
     leaseOwner: v.optional(v.string()),
+    leaseGeneration: v.optional(v.number()),
     actor: v.string(),
   },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
@@ -696,7 +774,7 @@ export const deadLetter = internalMutation({
       // Terminal: replay cannot resurrect or re-classify a finished job.
       return { jobId: args.jobId, status: row.status };
     }
-    assertLeaseFence(row, args.leaseOwner);
+    assertLeaseFence(row, args.leaseOwner, args.leaseGeneration);
     const now = Date.now();
     await ctx.db.patch(row._id, {
       status: 'DEAD_LETTERED',
@@ -725,6 +803,7 @@ export const hold = internalMutation({
     jobId: v.string(),
     reason: v.string(),
     leaseOwner: v.optional(v.string()),
+    leaseGeneration: v.optional(v.number()),
     actor: v.string(),
   },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
@@ -741,7 +820,7 @@ export const hold = internalMutation({
       // An ambiguous delivery stays quarantined; a hold must not downgrade it.
       return { jobId: args.jobId, status: row.status };
     }
-    assertLeaseFence(row, args.leaseOwner);
+    assertLeaseFence(row, args.leaseOwner, args.leaseGeneration);
     const now = Date.now();
     // NOTE: `attempt` is deliberately unchanged — a governance hold preserves
     // the accepted job without consuming its retry budget.
@@ -771,6 +850,7 @@ export const holdForReconciliation = internalMutation({
     jobId: v.string(),
     reason: v.string(),
     leaseOwner: v.optional(v.string()),
+    leaseGeneration: v.optional(v.number()),
     actor: v.string(),
   },
   returns: v.object({ jobId: v.string(), status: jobQueueStatusValidator }),
@@ -782,7 +862,7 @@ export const holdForReconciliation = internalMutation({
     if (row.status === 'ACKED' || row.status === 'DEAD_LETTERED') {
       return { jobId: args.jobId, status: row.status };
     }
-    assertLeaseFence(row, args.leaseOwner);
+    assertLeaseFence(row, args.leaseOwner, args.leaseGeneration);
     const now = Date.now();
     await ctx.db.patch(row._id, {
       status: 'QUARANTINED',

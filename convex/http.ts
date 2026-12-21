@@ -167,6 +167,20 @@ function optionalPartition(body: Record<string, unknown>): {
   return out;
 }
 
+/**
+ * Parse an OPTIONAL DQ-07 per-reservation lease generation from a request body.
+ * Returns `{}` when absent, `{ leaseGeneration }` when valid, and `null` when
+ * present but malformed (caller must reject with a bounded 400).
+ */
+function optionalLeaseGeneration(body: Record<string, unknown>): {
+  leaseGeneration?: number;
+} | null {
+  if (body['leaseGeneration'] === undefined) return {};
+  const value = num(body, 'leaseGeneration');
+  if (value === null) return null;
+  return { leaseGeneration: value };
+}
+
 http.route({
   path: '/queue/jobs',
   method: 'POST',
@@ -270,6 +284,7 @@ http.route({
           maxAttempts: job.maxAttempts,
           enqueuedAt: job.enqueuedAt,
           availableAt: job.availableAt,
+          leaseGeneration: job.leaseGeneration,
         },
       },
       200,
@@ -294,12 +309,15 @@ http.route({
       return errorResponse('INVALID_RETRY', 400);
     }
     const leaseOwner = str(body, 'leaseOwner') ?? undefined;
+    const generation = optionalLeaseGeneration(body);
+    if (generation === null) return errorResponse('INVALID_LEASE_GENERATION', 400);
     try {
       const result = await ctx.runMutation(internal.jobQueue.reschedule, {
         jobId,
         attempt,
         availableAt,
         ...(leaseOwner !== undefined ? { leaseOwner } : {}),
+        ...generation,
         actor: queueActor(),
       });
       return jsonResponse(result, 200);
@@ -322,9 +340,12 @@ http.route({
     if (jobId === null) return errorResponse('INVALID_JOB_ID', 400);
     try {
       const leaseOwner = str(body, 'leaseOwner') ?? undefined;
+      const generation = optionalLeaseGeneration(body);
+      if (generation === null) return errorResponse('INVALID_LEASE_GENERATION', 400);
       const result = await ctx.runMutation(internal.jobQueue.ack, {
         jobId,
         ...(leaseOwner !== undefined ? { leaseOwner } : {}),
+        ...generation,
         actor: queueActor(),
       });
       return jsonResponse(result, 200);
@@ -336,7 +357,12 @@ http.route({
 
 async function transitionHandler(
   request: Request,
-  run: (jobId: string, reason: string, leaseOwner: string | undefined) => Promise<unknown>,
+  run: (
+    jobId: string,
+    reason: string,
+    leaseOwner: string | undefined,
+    leaseGeneration: number | undefined,
+  ) => Promise<unknown>,
 ): Promise<Response> {
   const body = await readJsonObject(request);
   if (body === null) return errorResponse('INVALID_BODY', 400);
@@ -344,8 +370,10 @@ async function transitionHandler(
   if (jobId === null) return errorResponse('INVALID_JOB_ID', 400);
   const reason = str(body, 'reason') ?? 'UNSPECIFIED';
   const leaseOwner = str(body, 'leaseOwner') ?? undefined;
+  const generation = optionalLeaseGeneration(body);
+  if (generation === null) return errorResponse('INVALID_LEASE_GENERATION', 400);
   try {
-    return jsonResponse(await run(jobId, reason, leaseOwner), 200);
+    return jsonResponse(await run(jobId, reason, leaseOwner, generation.leaseGeneration), 200);
   } catch {
     return errorResponse('TRANSITION_REJECTED', 409);
   }
@@ -360,11 +388,12 @@ http.route({
     }
     return await transitionHandler(
       request,
-      async (jobId, reason, leaseOwner) =>
+      async (jobId, reason, leaseOwner, leaseGeneration) =>
         await ctx.runMutation(internal.jobQueue.deadLetter, {
           jobId,
           reason,
           ...(leaseOwner !== undefined ? { leaseOwner } : {}),
+          ...(leaseGeneration !== undefined ? { leaseGeneration } : {}),
           actor: queueActor(),
         }),
     );
@@ -380,11 +409,12 @@ http.route({
     }
     return await transitionHandler(
       request,
-      async (jobId, reason, leaseOwner) =>
+      async (jobId, reason, leaseOwner, leaseGeneration) =>
         await ctx.runMutation(internal.jobQueue.hold, {
           jobId,
           reason,
           ...(leaseOwner !== undefined ? { leaseOwner } : {}),
+          ...(leaseGeneration !== undefined ? { leaseGeneration } : {}),
           actor: queueActor(),
         }),
     );
@@ -400,11 +430,12 @@ http.route({
     }
     return await transitionHandler(
       request,
-      async (jobId, reason, leaseOwner) =>
+      async (jobId, reason, leaseOwner, leaseGeneration) =>
         await ctx.runMutation(internal.jobQueue.holdForReconciliation, {
           jobId,
           reason,
           ...(leaseOwner !== undefined ? { leaseOwner } : {}),
+          ...(leaseGeneration !== undefined ? { leaseGeneration } : {}),
           actor: queueActor(),
         }),
     );

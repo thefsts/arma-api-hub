@@ -422,12 +422,10 @@ describe('certification durable queue: bounded retry and backoff', () => {
     });
   });
 
-  // CONFIRMED DEFECT DQ-04 (see docs/qa/DEFECT-REGISTER.md).
-  // The worker's retry path calls `queue.enqueue({...job, attempt: next,
-  // availableAt: now + delay})`. On the durable queue the same `jobId` is an
-  // idempotent replay, so `enqueue` returns the existing IN_FLIGHT row without
-  // updating `attempt`, `availableAt` or `status`. A clean retryable failure
-  // therefore cannot be scheduled on the durable queue.
+  // RESOLVED DEFECT DQ-04 (see docs/qa/DEFECT-REGISTER.md).
+  // A clean retryable failure is now scheduled on the durable row: `enqueue`
+  // on an existing jobId advances `attempt`/`availableAt` and returns it to
+  // READY, so the retry is reservable again at the backoff instant.
   it('schedules a retry on the durable row (attempt, availableAt, READY)', async () => {
     const t = setup();
     await enqueueJob(t);
@@ -447,10 +445,10 @@ describe('certification durable queue: bounded retry and backoff', () => {
     expect((again.body['job'] as { jobId: string } | null)?.jobId).toBe('job-0001');
   });
 
-  // CONFIRMED DEFECT DQ-05 (see docs/qa/DEFECT-REGISTER.md).
-  // Because a retry cannot be scheduled on the durable row, `attempt` never
-  // advances there; the bounded retry budget (`maxAttempts`) is not enforced
-  // for clean retryable failures. Only lease recoveries are bounded.
+  // RESOLVED DEFECT DQ-05 (see docs/qa/DEFECT-REGISTER.md).
+  // Because retries now advance `attempt` on the durable row, the bounded retry
+  // budget (`maxAttempts`) is enforced for clean retryable failures as well as
+  // lease recoveries.
   it('enforces the bounded attempt budget on the durable path', async () => {
     const t = setup();
     await enqueueJob(t, { maxAttempts: 2 });

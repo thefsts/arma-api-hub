@@ -1143,6 +1143,14 @@ export default defineSchema({
     environment: v.string(),
     leaseOwner: v.optional(v.string()),
     leaseExpiresAt: v.optional(v.number()),
+    // DQ-07: a per-reservation generation counter. Every `reserve` advances it
+    // and returns the new value to the worker; a fenced transition must present
+    // the current generation. `leaseOwners` accumulates every owner that has
+    // held a reservation so a reused owner string (same worker re-reserving)
+    // is detected as ambiguous and requires the generation token.
+    leaseGeneration: v.optional(v.number()),
+    leaseOwners: v.optional(v.array(v.string())),
+    leaseOwnerReused: v.optional(v.boolean()),
     leaseRecoveries: v.number(),
     reservedAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),

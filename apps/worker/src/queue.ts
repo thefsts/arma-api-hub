@@ -13,6 +13,13 @@ export interface Job<T = unknown> {
   readonly maxAttempts: number;
   readonly enqueuedAt: number;
   readonly availableAt: number;
+  /**
+   * DQ-07: the per-reservation lease generation token returned by `reserve`.
+   * Presented on every fenced transition so a superseded reservation (even by
+   * the same worker identity) cannot mutate the job. Optional: in-memory and
+   * legacy jobs carry no generation.
+   */
+  readonly leaseGeneration?: number;
 }
 
 export interface Queue<T = unknown> {

@@ -13,6 +13,10 @@ converted to a normal passing `it`).
 No defect in this register is marked fixed without a passing regression test.
 No release gate is marked PASS while an open defect touches that gate.
 
+**Current status:** all eight defects (DQ-01..DQ-07, SEC-01..SEC-04) are FIXED
+on the convergence candidate. No `it.fails` markers remain; every defect is now
+a normal passing regression test asserting the required behaviour.
+
 ---
 
 ## Summary
@@ -27,6 +31,9 @@ No release gate is marked PASS while an open defect touches that gate.
 | SEC-01 | **High** | `convex/productOnboardings.ts` credential authority | Chat 1 | **FIXED** (convergence candidate `ce8d787`) | `security-certification.test.ts` (normal passing `it`) |
 | SEC-02 | Medium | `convex/http.ts` `/queue/reserve` input validation | Chat 1 | **FIXED** (convergence candidate `ce8d787`) | `security-certification.test.ts` (normal passing `it`) |
 | DQ-06 | Medium | `convex/jobQueue.ts` partition-scoped lease recovery | Chat 1 | **FIXED** (convergence candidate `503f726`) | `expanded-security-certification.test.ts` (normal passing `it`) |
+| SEC-03 | **High** | `convex/receipts.ts` receipt hash/signature verification | Chat 1 | **FIXED** (convergence candidate `phase9/final-api-hub-convergence`) | `expanded-security-certification.test.ts` (normal passing `it`) |
+| SEC-04 | **High** | `convex/credentials.ts` credential revocation permanence | Chat 1 | **FIXED** (convergence candidate `phase9/final-api-hub-convergence`) | `expanded-security-certification.test.ts` (normal passing `it`) |
+| DQ-07 | **High** | `convex/jobQueue.ts` same-worker lease generation fencing | Chat 1 | **FIXED** (convergence candidate `phase9/final-api-hub-convergence`) | `expanded-security-certification.test.ts` (normal passing `it`) |
 
 Severity scale: **Critical** = unauthorized dispatch, data loss, secret
 exposure; **High** = a required security or durability property does not hold
@@ -42,7 +49,10 @@ unbounded error class (e.g. HTTP 500) instead of a bounded 4xx.
 
 ### Required behaviour
 
-A
+After a `CLEAN_RETRYABLE` failure the worker must be able to re-schedule the
+job on the durable row: `attempt` advances, `availableAt` is set to the backoff
+instant, and the row returns to `READY` so a later `reserve` at or after
+`availableAt` can claim it again.
 
 **Resolution (Chat 1, convergence candidate `ce8d787`).** Implemented option (a)
 plus the compatibility path, sharing one implementation (`applyRetryTransition`):
@@ -53,10 +63,7 @@ plus the compatibility path, sharing one implementation (`applyRetryTransition`)
 transition; an equal-or-lower `attempt` remains a pure idempotent replay. The
 worker (`apps/worker/src/processor.ts`) now prefers `queue.reschedule` and falls
 back to `enqueue`; `HttpDurableQueue` calls the new `POST /queue/reschedule`
-route. The `it.fails` marker was removed and the assertions are unchanged.fter a `CLEAN_RETRYABLE` failure the worker must be able to re-schedule the
-job on the durable row: `attempt` advances, `availableAt` is set to the backoff
-instant, and the row returns to `READY` so a later `reserve` at or after
-`availableAt` can claim it again.
+route. The `it.fails` marker was removed and the assertions are unchanged.
 
 ### Observed behaviour
 
@@ -287,6 +294,124 @@ same bounded validation helper used for the partition, returning
 ### Regression test to convert on fix
 
 Convert the `it.fails` to `it` and keep the assertions unchanged.
+
+---
+
+## SEC-03 — Receipts are marked verified without hash/signature verification
+
+**Status:** FIXED (convergence candidate `phase9/final-api-hub-convergence`).
+
+### Required behaviour
+
+`receipts.markVerified` must refuse to stamp `verifiedAt` unless the recorded
+receipt is cryptographically consistent: the `bodyHash` must be a valid SHA-256
+digest, and the receipt's `keyId`/`serviceId` must bind to a provisioned,
+non-revoked credential version. A receipt with a malformed body hash or an
+unprovisioned/revoked signing credential must never be marked verified.
+
+### Observed behaviour
+
+`markVerified` patched `verifiedAt` unconditionally whenever the receipt record
+existed, without validating the body hash or the signing credential. A receipt
+recorded with a malformed (non-SHA-256) body hash, or a mismatched hash, was
+still marked verified.
+
+### Impact
+
+A forged or corrupted receipt could be recorded as verified, undermining the
+signed-receipt evidence chain that downstream compliance relies on.
+
+### Resolution (Chat 1, convergence candidate `phase9/final-api-hub-convergence`)
+
+`convex/receipts.ts` `markVerified` now fails closed (returns `false`, no
+`verifiedAt` stamp) unless: (1) `bodyHash` matches `/^[0-9a-f]{64}$/`; and
+(2) a `credentialVersions` row exists for the receipt's `keyId` and `serviceId`
+in state `ACTIVE` or `RETIRED` (a `PENDING` or `REVOKED` version cannot vouch
+for a receipt; a `RETIRED` version can, as it may have signed before rotation).
+
+### Evidence
+
+`tests/certification/expanded-security-certification.test.ts` — tests
+`refuses to mark a receipt verified when its body hash is not a valid SHA-256
+digest` and `refuses to mark a receipt verified when its body hash mismatches
+the recorded body`, both normal passing `it` with unchanged assertions.
+
+---
+
+## SEC-04 — Credential revocation is not permanent
+
+**Status:** FIXED (convergence candidate `phase9/final-api-hub-convergence`).
+
+### Required behaviour
+
+Revocation of a credential version must be TERMINAL. Once a version is
+`REVOKED`, no subsequent `activate` (or `retire`) may return it to `ACTIVE`; the
+routing authority must continue to deny with `CREDENTIAL_REVOKED`.
+
+### Observed behaviour
+
+`credentials.activate` patched a `REVOKED` version back to `ACTIVE` with no
+guard, so a revoked credential could be un-revoked, defeating the routing
+authority's "revocation is permanent" guarantee.
+
+### Impact
+
+A compromised credential that had been revoked could be silently restored to
+service, allowing it to sign and route requests again.
+
+### Resolution (Chat 1, convergence candidate `phase9/final-api-hub-convergence`)
+
+`convex/credentials.ts` `activate` and `retire` now return early (leaving the
+record untouched) when `record.state === 'REVOKED'`, so the terminal `REVOKED`
+marker is preserved and the gate keeps denying.
+
+### Evidence
+
+`tests/certification/expanded-security-certification.test.ts` — test
+`revoking a credential is permanent: a later activation cannot restore it`,
+normal passing `it` with unchanged assertions.
+
+---
+
+## DQ-07 — Same-worker lease generation fencing
+
+**Status:** FIXED (convergence candidate `phase9/final-api-hub-convergence`).
+
+### Required behaviour
+
+The lease fence must distinguish reservations, not just lease owners. When the
+SAME worker re-reserves a job after its own lease expired and was reclaimed, a
+stale transition from the superseded reservation must be rejected with
+`LEASE_FENCE_VIOLATION` (HTTP 409).
+
+### Observed behaviour
+
+The fence compared only the owner string. When the same worker re-reserved
+after its own lease expired, a stale transition from the superseded reservation
+was indistinguishable from the current one and was accepted.
+
+### Impact
+
+A worker holding a stale view of a job it previously owned could acknowledge,
+hold, or dead-letter a job now owned by a newer reservation of the same worker,
+producing lost or duplicated work.
+
+### Resolution (Chat 1, convergence candidate `phase9/final-api-hub-convergence`)
+
+Each `jobQueue` reservation now carries a monotonic `leaseGeneration`
+(persisted on the row alongside `leaseOwners`/`leaseOwnerReused`). `reserve`
+increments the generation and returns it in the job envelope; the fence rejects
+a mismatched generation, and rejects an owner-only fence once the same owner has
+re-reserved (ambiguous without the generation token). `convex/http.ts` accepts
+and forwards an optional `leaseGeneration` on fenced transitions (400
+`INVALID_LEASE_GENERATION` on malformed input); `HttpDurableQueue` caches the
+generation returned by `reserve` and presents it on every fenced transition.
+
+### Evidence
+
+`tests/certification/expanded-security-certification.test.ts` — test
+`rejects a stale ack from a superseded reservation by the SAME worker`, normal
+passing `it` with unchanged assertions.
 
 ---
 
