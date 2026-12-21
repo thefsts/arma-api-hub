@@ -26,6 +26,12 @@
 import { httpRouter } from 'convex/server';
 import { httpAction } from './_generated/server';
 import { internal } from './_generated/api';
+import {
+  isOpaqueId,
+  parseResendEventPayload,
+  RESEND_MAX_BODY_BYTES,
+  RESEND_MAX_SIGNATURE_HEADER_LENGTH,
+} from './lib/resendVerification';
 
 const MAX_BODY_BYTES = 131_072;
 const MAX_CLOCK_SKEW_MS = 60_000;
@@ -664,6 +670,271 @@ http.route({
     } catch {
       return errorResponse('RECEIPT_VERIFY_REJECTED', 409);
     }
+  }),
+});
+
+// ============================================================================
+// Centralized Resend webhook receiver (Phase 9, Chat 3)
+// ============================================================================
+//
+// The single shared receiver for QUALIVANTA (qualivanta.tech), REGIVANTA
+// (regivanta.com), and OPERON CRM (operoncrm.com). The signing secret lives
+// exclusively server-side (`RESEND_WEBHOOK_SECRET`); this boundary never logs
+// the secret or the raw email payload.
+//
+// Flow: kill-switch -> environment/source binding -> bounded size -> required
+// Svix headers -> verify signature against the ORIGINAL raw body (Node action)
+// -> parse + strict event-shape validation -> durable atomic acceptance.
+//
+// The receiver is OFF by default (`ARMA_RESEND_WEBHOOK_ENABLED=false`).
+
+const RESEND_ENVIRONMENTS = new Set(['DEVELOPMENT', 'PREVIEW', 'PRODUCTION']);
+
+http.route({
+  path: '/v1/webhooks/resend',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    // Receiver kill switch: disabled unless explicitly enabled.
+    if (process.env.ARMA_RESEND_WEBHOOK_ENABLED !== 'true') {
+      return errorResponse('WEBHOOK_RECEIVER_DISABLED', 404);
+    }
+
+    const deploymentEnvironment = process.env.ARMA_ENVIRONMENT;
+    if (
+      typeof deploymentEnvironment !== 'string' ||
+      !RESEND_ENVIRONMENTS.has(deploymentEnvironment)
+    ) {
+      return errorResponse('ENVIRONMENT_UNBOUND', 503);
+    }
+
+    const providerSourceId = process.env.ARMA_RESEND_SOURCE_ID;
+    if (typeof providerSourceId !== 'string' || !isOpaqueId(providerSourceId)) {
+      return errorResponse('SOURCE_UNBOUND', 503);
+    }
+
+    // Bound the POST size before reading the body.
+    const contentLength = request.headers.get('content-length');
+    if (contentLength !== null) {
+      const declared = Number(contentLength);
+      if (Number.isFinite(declared) && declared > RESEND_MAX_BODY_BYTES) {
+        return errorResponse('PAYLOAD_TOO_LARGE', 413);
+      }
+    }
+
+    const svixId = request.headers.get('svix-id');
+    const svixTimestamp = request.headers.get('svix-timestamp');
+    const svixSignature = request.headers.get('svix-signature');
+    if (svixId === null || svixTimestamp === null || svixSignature === null) {
+      return errorResponse('MISSING_SIGNATURE_HEADERS', 401);
+    }
+    if (
+      !isOpaqueId(svixId) ||
+      svixTimestamp.length === 0 ||
+      svixTimestamp.length > 32 ||
+      svixSignature.length === 0 ||
+      svixSignature.length > RESEND_MAX_SIGNATURE_HEADER_LENGTH
+    ) {
+      return errorResponse('INVALID_SIGNATURE_HEADERS', 401);
+    }
+
+    let rawBody: string;
+    try {
+      rawBody = await request.text();
+    } catch {
+      return errorResponse('INVALID_BODY', 400);
+    }
+    if (rawBody.length === 0) return errorResponse('INVALID_BODY', 400);
+    if (rawBody.length > RESEND_MAX_BODY_BYTES) return errorResponse('PAYLOAD_TOO_LARGE', 413);
+
+    const nowMs = Date.now();
+
+    // Verify the Svix signature against the ORIGINAL, UNMODIFIED raw body
+    // before any parsing or dispatch.
+    const verification = await ctx
+      .runAction(internal.resendVerifier.verifyResendSignature, {
+        rawBody,
+        svixId,
+        svixTimestamp,
+        svixSignature,
+        nowMs,
+      })
+      .catch(() => null);
+    if (verification === null) {
+      return errorResponse('SIGNATURE_VERIFICATION_FAILED', 401);
+    }
+    if (!verification.verified) {
+      const status = verification.reason === 'SECRET_UNCONFIGURED' ? 503 : 401;
+      return errorResponse(verification.reason, status);
+    }
+
+    // Only after verification: parse and strictly validate the event shape.
+    let parsedBody: unknown;
+    try {
+      parsedBody = JSON.parse(rawBody);
+    } catch {
+      return errorResponse('INVALID_BODY', 400);
+    }
+    const parsedEvent = parseResendEventPayload(parsedBody);
+    if (!parsedEvent.ok) {
+      return errorResponse('INVALID_EVENT', 400, parsedEvent.reason);
+    }
+    const event = parsedEvent.event;
+
+    const result = await ctx
+      .runMutation(internal.resendWebhooks.acceptVerifiedResendEvent, {
+        providerSourceId,
+        providerEventId: svixId,
+        providerMessageId: event.providerMessageId,
+        payloadHash: verification.payloadHash,
+        eventType: event.eventType,
+        senderDomain: event.senderDomain,
+        occurredAt: event.occurredAt,
+        ...(event.recipientDomain !== undefined ? { recipientDomain: event.recipientDomain } : {}),
+        receivedAt: nowMs,
+        environment: deploymentEnvironment as 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION',
+      })
+      .catch(() => null);
+    if (result === null) {
+      return errorResponse('ACCEPTANCE_FAILED', 500);
+    }
+
+    if (result.status === 'ACCEPTED' || result.status === 'DUPLICATE') {
+      return jsonResponse(
+        {
+          status: result.status,
+          ...(result.eventId !== undefined ? { eventId: result.eventId } : {}),
+          ...(result.forwardStatus !== undefined ? { forwardStatus: result.forwardStatus } : {}),
+        },
+        200,
+      );
+    }
+    if (result.status === 'CONFLICT') {
+      return jsonResponse({ status: 'CONFLICT' }, 409);
+    }
+    // HELD or QUARANTINED: durably recorded, acknowledged as accepted-for-review.
+    return jsonResponse(
+      {
+        status: result.status,
+        ...(result.reason !== undefined ? { reason: result.reason } : {}),
+      },
+      202,
+    );
+  }),
+});
+
+// ============================================================================
+// Provider-message ownership registration (bearer: ARMA_RESEND_OWNERSHIP_AUTH_TOKEN)
+// ============================================================================
+//
+// Authenticated contract used by the sending systems to register the provider
+// message id returned by their existing Resend send response. The Hub verifies
+// the service owns the tenant/system/environment and sender domain before
+// accepting the binding. The bearer token is a boundary credential, separate
+// from the Resend signing secret.
+
+const OWNERSHIP_FIELDS = new Set<string>([
+  'providerSourceId',
+  'providerMessageId',
+  'systemId',
+  'scope',
+  'tenantId',
+  'environment',
+  'serviceId',
+  'messageRef',
+  'correlationId',
+  'causationId',
+  'idempotencyKey',
+  'senderDomain',
+  'destinationEndpointId',
+  'expiresAt',
+]);
+const RESEND_SYSTEMS = new Set(['QUALIVANTA', 'REGIVANTA', 'OPERON_CRM']);
+const RESEND_SCOPES = new Set(['TENANT', 'SYSTEM']);
+
+http.route({
+  path: '/v1/webhooks/resend/ownership',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_RESEND_OWNERSHIP_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const boundaryServiceId = process.env.ARMA_RESEND_OWNERSHIP_SERVICE_ID;
+    if (typeof boundaryServiceId !== 'string' || boundaryServiceId.length === 0) {
+      return errorResponse('BOUNDARY_IDENTITY_UNBOUND', 503);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    for (const key of Object.keys(body)) {
+      if (!OWNERSHIP_FIELDS.has(key)) return errorResponse('UNKNOWN_FIELD', 400);
+    }
+
+    const providerSourceId = str(body, 'providerSourceId');
+    const providerMessageId = str(body, 'providerMessageId');
+    const systemId = str(body, 'systemId');
+    const scope = str(body, 'scope');
+    const environment = str(body, 'environment');
+    const serviceId = str(body, 'serviceId');
+    const messageRef = str(body, 'messageRef');
+    const correlationId = str(body, 'correlationId');
+    const idempotencyKey = str(body, 'idempotencyKey');
+    const senderDomain = str(body, 'senderDomain');
+    if (
+      providerSourceId === null ||
+      providerMessageId === null ||
+      systemId === null ||
+      scope === null ||
+      environment === null ||
+      serviceId === null ||
+      messageRef === null ||
+      correlationId === null ||
+      idempotencyKey === null ||
+      senderDomain === null
+    ) {
+      return errorResponse('INVALID_FIELD', 400);
+    }
+    if (!RESEND_SYSTEMS.has(systemId)) return errorResponse('INVALID_SYSTEM', 400);
+    if (!RESEND_SCOPES.has(scope)) return errorResponse('INVALID_SCOPE', 400);
+    if (!RESEND_ENVIRONMENTS.has(environment)) return errorResponse('INVALID_ENVIRONMENT', 400);
+
+    const tenantId = body['tenantId'] === undefined ? undefined : str(body, 'tenantId');
+    if (body['tenantId'] !== undefined && tenantId === null) {
+      return errorResponse('INVALID_FIELD', 400, 'tenantId');
+    }
+    const causationId = body['causationId'] === undefined ? undefined : str(body, 'causationId');
+    if (body['causationId'] !== undefined && causationId === null) {
+      return errorResponse('INVALID_FIELD', 400, 'causationId');
+    }
+    const destinationEndpointId =
+      body['destinationEndpointId'] === undefined ? undefined : str(body, 'destinationEndpointId');
+    if (body['destinationEndpointId'] !== undefined && destinationEndpointId === null) {
+      return errorResponse('INVALID_FIELD', 400, 'destinationEndpointId');
+    }
+    const expiresAt = body['expiresAt'] === undefined ? undefined : num(body, 'expiresAt');
+    if (body['expiresAt'] !== undefined && expiresAt === null) {
+      return errorResponse('INVALID_FIELD', 400, 'expiresAt');
+    }
+
+    const result = await ctx
+      .runMutation(internal.resendWebhooks.registerProviderMessageOwnershipFromBoundary, {
+        boundaryServiceId,
+        providerSourceId,
+        providerMessageId,
+        systemId: systemId as 'QUALIVANTA' | 'REGIVANTA' | 'OPERON_CRM',
+        scope: scope as 'TENANT' | 'SYSTEM',
+        ...(tenantId !== undefined ? { tenantId } : {}),
+        environment: environment as 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION',
+        serviceId,
+        messageRef,
+        correlationId,
+        ...(causationId !== undefined ? { causationId } : {}),
+        idempotencyKey,
+        senderDomain,
+        ...(destinationEndpointId !== undefined ? { destinationEndpointId } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+      })
+      .catch(() => null);
+    if (result === null) return errorResponse('OWNERSHIP_REJECTED', 409);
+    return jsonResponse(result, 200);
   }),
 });
 
