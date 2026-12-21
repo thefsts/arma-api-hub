@@ -34,7 +34,6 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 import {
   environmentValidator,
   resendAcceptanceStatusValidator,
-  resendEventTypeValidator,
   resendForwardStatusValidator,
   resendOwnershipScopeValidator,
   resendOwnershipStatusValidator,
