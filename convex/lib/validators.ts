@@ -625,3 +625,71 @@ export const jobQueueStatusValidator = v.union(
   v.literal('ACKED'),
   v.literal('DEAD_LETTERED'),
 );
+
+// --- Shared Resend webhook integration (Phase 9, Chat 3) ---
+
+/** The exact Resend email event subscriptions the Hub accepts. */
+export const resendEventTypeValidator = v.union(
+  v.literal('email.delivered'),
+  v.literal('email.bounced'),
+  v.literal('email.complained'),
+  v.literal('email.failed'),
+  v.literal('email.delivery_delayed'),
+);
+
+/** The three FSTS product systems served by the shared receiver. */
+export const resendSystemValidator = v.union(
+  v.literal('QUALIVANTA'),
+  v.literal('REGIVANTA'),
+  v.literal('OPERON_CRM'),
+);
+
+/** Ownership binding scope: tenant-scoped or explicitly approved system-level. */
+export const resendOwnershipScopeValidator = v.union(v.literal('TENANT'), v.literal('SYSTEM'));
+
+/** Ownership lifecycle. Only ACTIVE bindings authorize routing. */
+export const resendOwnershipStatusValidator = v.union(v.literal('ACTIVE'), v.literal('REVOKED'));
+
+/** Durable state of a verified webhook event. */
+export const resendWebhookStatusValidator = v.union(
+  v.literal('ACCEPTED'),
+  v.literal('HELD'),
+  v.literal('QUARANTINED'),
+);
+
+/** Forwarding disposition for an accepted event. */
+export const resendForwardStatusValidator = v.union(
+  v.literal('NOT_ENQUEUED'),
+  v.literal('ENQUEUED'),
+  v.literal('HELD_NO_DESTINATION'),
+);
+
+/** Result of accepting one verified webhook delivery. */
+export const resendAcceptanceStatusValidator = v.union(
+  v.literal('ACCEPTED'),
+  v.literal('DUPLICATE'),
+  v.literal('HELD'),
+  v.literal('QUARANTINED'),
+  v.literal('CONFLICT'),
+);
+
+/** Closed set of reasons a verified event is held or quarantined. */
+export const resendQuarantineReasonValidator = v.union(
+  v.literal('UNKNOWN_PROVIDER_MESSAGE'),
+  v.literal('OWNERSHIP_REVOKED'),
+  v.literal('OWNERSHIP_EXPIRED'),
+  v.literal('ENVIRONMENT_MISMATCH'),
+  v.literal('DOMAIN_MISMATCH'),
+  v.literal('SYSTEM_MISMATCH'),
+  v.literal('TENANT_MISMATCH'),
+  v.literal('CONFLICTING_PAYLOAD'),
+  v.literal('DESTINATION_NOT_ALLOWED'),
+);
+
+/** Durable quarantine/held/conflict record state. */
+export const resendQuarantineStatusValidator = v.union(
+  v.literal('HELD'),
+  v.literal('QUARANTINED'),
+  v.literal('CONFLICT'),
+  v.literal('RESOLVED'),
+);
