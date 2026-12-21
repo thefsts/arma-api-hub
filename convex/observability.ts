@@ -533,6 +533,100 @@ export const recordOperationalEvent = internalMutation({
 });
 
 /**
+ * Record one operational event on behalf of an AUTHENTICATED SERVICE BOUNDARY
+ * (the Hub API's durable operations sink, reached only through the
+ * bearer-authenticated `/operations/events` route).
+ *
+ * This is deliberately NOT `recordOperationalEvent`: that mutation derives the
+ * caller from a verified Convex identity, which an `httpAction` behind a
+ * least-privilege bearer token does not have. The HTTP route authenticates the
+ * service boundary and passes its actor identity here; the same server-derived
+ * category/severity mapping, the same closed event-kind validator and the same
+ * environment isolation apply.
+ *
+ * IDEMPOTENT on `eventId`: a retried sink write returns the existing event id
+ * instead of creating a duplicate row (the `DurableOperationsSink` contract
+ * requires idempotency so an API restart cannot double-record).
+ */
+export const recordServiceOperationalEvent = internalMutation({
+  args: {
+    event: operationalEventInputValidator,
+    actor: v.string(),
+    retentionPolicyRef: v.optional(v.string()),
+    expiresAt: v.optional(v.number()),
+  },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) {
+      fail('VALIDATION_FAILED', 'actor is required.');
+    }
+    const existing = await ctx.db
+      .query('operationalEvents')
+      .withIndex('by_eventId', (q) => q.eq('eventId', args.event.eventId))
+      .first();
+    if (existing) return args.event.eventId;
+    const category = EVENT_CATEGORY_BY_KIND[args.event.eventKind];
+    const severity = EVENT_SEVERITY_BY_KIND[args.event.eventKind];
+    if (category === undefined || severity === undefined) {
+      fail('VALIDATION_FAILED', 'Unknown operational event kind.', {
+        eventKind: args.event.eventKind,
+      });
+    }
+    await ctx.db.insert('operationalEvents', {
+      ...args.event,
+      category: category as 'CREDENTIAL',
+      severity: severity as 'INFO',
+      ...(args.expiresAt !== undefined ? { expiresAt: args.expiresAt } : {}),
+    });
+    return args.event.eventId;
+  },
+});
+
+/**
+ * Bounded read of operational events for an AUTHENTICATED SERVICE BOUNDARY.
+ * Same bounded window semantics as `listOperationalEvents`; the service
+ * boundary is scoped to a single environment by the HTTP route.
+ */
+export const listServiceOperationalEvents = internalQuery({
+  args: {
+    actor: v.string(),
+    environment: v.string(),
+    from: v.number(),
+    to: v.number(),
+    eventKind: v.optional(v.string()),
+    incidentRef: v.optional(v.string()),
+    tenantId: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(operationalEventDoc),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) {
+      fail('VALIDATION_FAILED', 'actor is required.');
+    }
+    if (args.to < args.from) {
+      fail('VALIDATION_FAILED', 'Window end must not precede window start.');
+    }
+    const limit = boundedLimit(args.limit, 100, 500);
+    const rows = await ctx.db
+      .query('operationalEvents')
+      .withIndex('by_environment_observedAt', (q) =>
+        q
+          .eq('environment', args.environment as 'DEVELOPMENT')
+          .gte('observedAt', args.from)
+          .lte('observedAt', args.to),
+      )
+      .order('desc')
+      .take(limit);
+    return rows.filter(
+      (row) =>
+        (args.eventKind === undefined || row.eventKind === args.eventKind) &&
+        (args.incidentRef === undefined || row.incidentRef === args.incidentRef) &&
+        (args.tenantId === undefined || row.tenantId === args.tenantId),
+    );
+  },
+});
+
+/**
  * List bounded operational events for an environment within a time window.
  * Optional filters narrow in memory over the bounded result set; no unbounded
  * scan and no `.filter()` on the database query.

@@ -138,6 +138,49 @@ export const configSchema = z.object({
    * identity must equal the Hub's own Core principal).
    */
   API_HUB_DEV_ORIGINATING_IDENTITIES: z.string().optional(),
+  // -------------------------------------------------------------------------
+  // Hub ACCEPTANCE RECEIPTS (PM finding 4).
+  //
+  // `/v1/dispatch` acknowledges an accepted request with a SIGNED receipt that
+  // the governed product SDK verifies cryptographically (`verifySignedReceipt`).
+  // That receipt is an ACCEPTANCE FOR PROCESSING acknowledgement issued by the
+  // Hub — it is NOT a downstream execution receipt and NOT a compliance
+  // verdict. The signing identity is the Hub's own service identity and the
+  // secret is read from the environment only (never logged, never committed).
+  // When no secret is configured the ingress fails closed BEFORE enqueueing:
+  // the Hub never accepts work it cannot acknowledge.
+  // -------------------------------------------------------------------------
+  /** Issuing service identity of Hub acceptance receipts (`serviceIdSchema`). */
+  API_HUB_RECEIPT_ISSUER: z.string().default('arma-api-hub'),
+  /** Key id of the Hub acceptance-receipt signing key (`keyIdSchema`). */
+  API_HUB_RECEIPT_KEY_ID: z.string().default('hub-acceptance-v1'),
+  /** Shared HMAC secret for Hub acceptance receipts (secret; env only). */
+  API_HUB_RECEIPT_SECRET: z.string().optional(),
+
+  // -------------------------------------------------------------------------
+  // Executable API runtime wiring (PM finding 1).
+  //
+  // `apps/api/src/server.ts` composes the REAL boundaries: the trusted
+  // identity resolver, the durable dispatch enqueuer and the durable
+  // operational sink. Every value is supplied explicitly; nothing is assumed
+  // and nothing falls back to a production default.
+  // -------------------------------------------------------------------------
+  /**
+   * Trusted governed service identities, as a JSON object mapping a service
+   * identity id to its signing secret: `{ "<serviceIdentityId>": "<secret>" }`.
+   * This is the ONLY source of the trusted-identity binding for `/v1/dispatch`
+   * — the credential is looked up by the envelope's service identity, never by
+   * a caller-supplied key id. Unset means no identity resolves (fail closed).
+   */
+  API_HUB_INGRESS_IDENTITY_SECRETS: z.string().optional(),
+  /** Authenticated Hub-internal OPERATIONS endpoint (durable event sink). */
+  API_HUB_DEV_OPERATIONS_URL: z.string().optional(),
+  /**
+   * Bearer token for the Hub-internal OPERATIONS endpoints only (secret).
+   * LEAST PRIVILEGE: this is NOT the queue token, NOT the routing-gate token
+   * and NOT the receipts token.
+   */
+  API_HUB_DEV_OPERATIONS_AUTH_TOKEN: z.string().optional(),
   /** Authenticated Hub-internal signed-receipt endpoint (optional). */
   API_HUB_DEV_RECEIPTS_URL: z.string().optional(),
   /**

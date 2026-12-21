@@ -25,6 +25,7 @@ import {
 } from '@arma/contracts';
 import {
   MAX_CLOCK_SKEW_MS,
+  sha256Hex,
   timingSafeEqualHex,
   verifyCanonicalRequestSignature,
 } from '@arma/crypto';
@@ -41,6 +42,7 @@ import {
 import type { ApiHubConfig } from '@arma/config';
 import {
   DEFAULT_AUTHORITY_REGISTRY,
+  buildSignedReceipt,
   computeRequestSignature,
   validateGovernedEnvelope,
   type GovernedRequest,
@@ -112,6 +114,23 @@ export type GovernedDispatchEnqueuer = (
   input: GovernedDispatchEnqueueInput,
 ) => Promise<GovernedDispatchEnqueueResult>;
 
+/**
+ * Signing identity for Hub ACCEPTANCE receipts (PM finding 4).
+ *
+ * An acceptance receipt is the Hub's signed acknowledgement that it has
+ * durably accepted a request for processing. It is DISTINCT from a downstream
+ * execution receipt issued by the Compliance Core: acceptance is NOT
+ * completion and NEVER a compliance verdict.
+ */
+export interface AcceptanceReceiptSigner {
+  /** Issuing service identity (`serviceIdSchema`). */
+  readonly issuer: string;
+  /** Key id of the signing key (`keyIdSchema`). */
+  readonly keyId: string;
+  /** Shared HMAC secret. Never logged. */
+  readonly secret: string;
+}
+
 export interface BuildAppOptions {
   readonly config: ApiHubConfig;
   /** Resolves the signing secret for a key id. Never logged. */
@@ -140,6 +159,12 @@ export interface BuildAppOptions {
    * fails closed (503 INGRESS_NOT_CONFIGURED) \u2014 it never executes inline.
    */
   readonly enqueueGovernedDispatch?: GovernedDispatchEnqueuer;
+  /**
+   * Resolves the Hub's acceptance-receipt signing identity. When absent the
+   * ingress fails closed BEFORE enqueueing (503 RECEIPT_SIGNING_NOT_CONFIGURED)
+   * \u2014 the Hub never accepts work it cannot cryptographically acknowledge.
+   */
+  readonly resolveAcceptanceReceiptSigner?: () => AcceptanceReceiptSigner | null;
 }
 
 const DEFAULT_FRESHNESS_WINDOW_MS = 60_000;
@@ -175,6 +200,7 @@ function toGovernedFailureCode(rawCode: string): FailureCode {
     case 'UNKNOWN_OPERATION':
       return 'VALIDATION_FAILED';
     case 'INGRESS_NOT_CONFIGURED':
+    case 'RECEIPT_SIGNING_NOT_CONFIGURED':
     case 'DEPENDENCY_UNAVAILABLE':
       return 'DEPENDENCY_UNAVAILABLE';
     default:
@@ -639,6 +665,17 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       return fail(503, 'INGRESS_NOT_CONFIGURED', 'DEPENDENCY', true);
     }
 
+    // PM finding 4: an accepted request is acknowledged with a SIGNED receipt
+    // the governed SDK verifies cryptographically. If the Hub has no receipt
+    // signing identity it cannot acknowledge, so it must not accept: fail
+    // closed BEFORE the durable enqueue rather than accept unacknowledgeable
+    // work.
+    const receiptSigner = options.resolveAcceptanceReceiptSigner?.() ?? null;
+    if (receiptSigner === null) {
+      log.warn('dispatch.receipt_signing_not_configured', { requestId: signed.requestId });
+      return fail(503, 'RECEIPT_SIGNING_NOT_CONFIGURED', 'DEPENDENCY', true);
+    }
+
     let enqueued: GovernedDispatchEnqueueResult;
     try {
       enqueued = await enqueue({
@@ -659,11 +696,33 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       return fail(503, 'DEPENDENCY_UNAVAILABLE', 'DEPENDENCY', true);
     }
 
+    const duplicate = enqueued.created === false;
+
+    // PM finding 4: the acceptance acknowledgement is a SIGNED, request-bound
+    // receipt. It binds the exact request id, correlation id and received body
+    // bytes, so a caller cannot be tricked into treating an unrelated or
+    // replayed acknowledgement as acceptance of its own request. The receipt
+    // body is exactly the `SignedReceipt` shape (strict) \u2014 operational
+    // context (trace, job) travels in response headers, never in the body.
+    const receipt = buildSignedReceipt({
+      receiptId: `rcpt-${sha256Hex(`${signed.requestId}|${signed.correlationId}`).slice(0, 32)}`,
+      subjectId: signed.requestId,
+      subjectType: 'SERVICE_REQUEST',
+      status: duplicate ? 'DUPLICATE' : 'ACCEPTED',
+      accepted: true,
+      receivedBodyHash: sha256Hex(governedBody),
+      acceptedAt: String(now()),
+      issuer: receiptSigner.issuer,
+      keyId: receiptSigner.keyId,
+      correlationId: signed.correlationId,
+      secret: receiptSigner.secret,
+    });
+
     log.info('dispatch.accepted', {
       requestId: signed.requestId,
       serviceId: signed.serviceIdentityId,
       operation: signed.action,
-      duplicate: enqueued.created === false,
+      duplicate,
     });
     emit({
       ...base,
@@ -672,13 +731,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       httpStatus: 202,
       latencyMs: Math.max(0, now() - startedAt),
     });
-    return reply.status(202).send({
-      accepted: true,
-      requestId: signed.requestId,
-      traceId,
-      jobId: enqueued.jobId,
-      duplicate: enqueued.created === false,
-    });
+    return reply
+      .status(202)
+      .header('x-arma-trace-id', traceId)
+      .header('x-arma-job-id', enqueued.jobId)
+      .header('x-arma-receipt-status', receipt.status)
+      .send(receipt);
   });
 
   // --- Authenticated operations surface (Phase 9, Chat 3) -------------------

@@ -36,6 +36,8 @@ import { loadConfig } from '@arma/config';
 import { buildApp, type GovernedDispatchEnqueuer } from '@arma/api';
 import {
   buildGovernedEnvelope,
+  sha256Hex,
+  verifySignedReceipt,
   type ComplianceCoreTransport,
   type GovernedRequest,
   type RoutingDecision,
@@ -69,6 +71,9 @@ const OP = 'compliance.applicability.read';
 const SCOPE = 'compliance.read';
 const HUB_ROUTER = 'hub-router';
 const SECRET = 'synthetic-ingress-secret';
+const RECEIPT_ISSUER = 'arma-api-hub';
+const RECEIPT_KEY_ID = 'hub-acceptance-v1';
+const RECEIPT_SECRET = 'synthetic-hub-acceptance-receipt-secret';
 
 // ============================================================================
 // Fixtures
@@ -208,7 +213,7 @@ function enqueuer(t: TestConvex): GovernedDispatchEnqueuer {
   };
 }
 
-function appFor(t: TestConvex, over: { enqueue?: boolean } = {}) {
+function appFor(t: TestConvex, over: { enqueue?: boolean; receiptSigner?: boolean } = {}) {
   const config = loadConfig({ API_HUB_ENV: 'development' });
   return buildApp({
     config,
@@ -216,6 +221,15 @@ function appFor(t: TestConvex, over: { enqueue?: boolean } = {}) {
     resolveGovernedSecret: (serviceIdentityId) =>
       serviceIdentityId === ROUTING_IDENTITY ? SECRET : null,
     telemetry: { now: () => NOW, hubRoutingIdentity: ROUTING_IDENTITY, productId: PRODUCT },
+    ...(over.receiptSigner === false
+      ? {}
+      : {
+          resolveAcceptanceReceiptSigner: () => ({
+            issuer: RECEIPT_ISSUER,
+            keyId: RECEIPT_KEY_ID,
+            secret: RECEIPT_SECRET,
+          }),
+        }),
     ...(over.enqueue === false ? {} : { enqueueGovernedDispatch: enqueuer(t) }),
   });
 }
@@ -288,13 +302,36 @@ describe('governed ingress — executable end-to-end path', () => {
     });
 
     // 1. Authenticated ingress accepted the request and durably enqueued it.
+    //    The acknowledgement is a SIGNED receipt bound to this exact request,
+    //    correlation and body bytes — verified with the SDK verifier, not
+    //    merely parsed. Acceptance is NOT completion.
     expect(response.statusCode).toBe(202);
-    const accepted = response.json() as Record<string, unknown>;
-    expect(accepted['accepted']).toBe(true);
-    expect(accepted['requestId']).toBe(signed.requestId);
-    expect(accepted['jobId']).toBe(signed.requestId);
-    expect(accepted['duplicate']).toBe(false);
-    expect(typeof accepted['traceId']).toBe('string');
+    const governedBody = JSON.stringify({ asOf: '2026-09-16' });
+    const verified = verifySignedReceipt(
+      response.body,
+      {
+        expectedRequestId: signed.requestId,
+        expectedCorrelationId: signed.correlationId,
+        expectedBodyHash: sha256Hex(governedBody),
+      },
+      {
+        expectedIssuer: RECEIPT_ISSUER,
+        expectedKeyId: RECEIPT_KEY_ID,
+        secret: RECEIPT_SECRET,
+        now: () => NOW,
+      },
+    );
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) throw new Error('acceptance receipt failed verification');
+    expect(verified.receipt.status).toBe('ACCEPTED');
+    expect(verified.receipt.accepted).toBe(true);
+    expect(verified.receipt.subjectId).toBe(signed.requestId);
+    expect(verified.receipt.subjectType).toBe('SERVICE_REQUEST');
+    expect(verified.receipt.receivedBodyHash).toBe(sha256Hex(governedBody));
+    expect(verified.receipt.correlation.correlationId).toBe(signed.correlationId);
+    expect(response.headers['x-arma-job-id']).toBe(signed.requestId);
+    expect(typeof response.headers['x-arma-trace-id']).toBe('string');
+    expect(response.headers['x-arma-receipt-status']).toBe('ACCEPTED');
 
     // 2. The work is DURABLE: it exists in the queue table before any worker runs.
     const queued = await jobRow(t, signed.requestId);
@@ -473,6 +510,26 @@ describe('governed ingress — executable end-to-end path', () => {
     expect(first.statusCode).toBe(202);
     expect(second.statusCode).toBe(202);
 
+    // The replay is acknowledged as a DUPLICATE — a distinct receipt status
+    // that still binds the same request, correlation and body bytes.
+    const verification = {
+      expectedIssuer: RECEIPT_ISSUER,
+      expectedKeyId: RECEIPT_KEY_ID,
+      secret: RECEIPT_SECRET,
+      now: () => NOW,
+    };
+    const binding = {
+      expectedRequestId: signed.requestId,
+      expectedCorrelationId: signed.correlationId,
+      expectedBodyHash: sha256Hex(payload.body),
+    };
+    const firstReceipt = verifySignedReceipt(first.body, binding, verification);
+    const secondReceipt = verifySignedReceipt(second.body, binding, verification);
+    expect(firstReceipt.ok && firstReceipt.receipt.status).toBe('ACCEPTED');
+    expect(secondReceipt.ok && secondReceipt.receipt.status).toBe('DUPLICATE');
+    expect(first.headers['x-arma-receipt-status']).toBe('ACCEPTED');
+    expect(second.headers['x-arma-receipt-status']).toBe('DUPLICATE');
+
     const rows = await t.run(async (ctx) => await ctx.db.query('jobQueue').collect());
     expect(rows).toHaveLength(1);
 
@@ -480,6 +537,199 @@ describe('governed ingress — executable end-to-end path', () => {
     const worker = workerFor(router, t, transport);
     expect((await worker.runOnce(NOW))?.status).toBe('ACKED');
     expect(calls).toHaveLength(1);
+
+    await app.close();
+  });
+});
+
+// ============================================================================
+// 2. PM finding 4 — the acceptance receipt is signed, request-bound and
+//    distinct from downstream execution receipts.
+// ============================================================================
+
+describe('governed ingress — signed acceptance receipts', () => {
+  const verification = {
+    expectedIssuer: RECEIPT_ISSUER,
+    expectedKeyId: RECEIPT_KEY_ID,
+    secret: RECEIPT_SECRET,
+    now: () => NOW,
+  };
+
+  it('fails closed BEFORE enqueueing when no acceptance-receipt signer is configured', async () => {
+    const t = setup();
+    const router = await seedRouter(t);
+    const onboardingId = await register(router);
+    await activate(router, onboardingId);
+
+    const app = appFor(t, { receiptSigner: false });
+    await app.ready();
+
+    const signed = signedEnvelope();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/dispatch',
+      payload: { envelope: signed, body: '{}' },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect((response.json() as Record<string, unknown>)['error']).toBe(
+      'RECEIPT_SIGNING_NOT_CONFIGURED',
+    );
+    // Nothing was accepted: the Hub never accepts work it cannot acknowledge.
+    expect(await jobRow(t, signed.requestId)).toBeNull();
+
+    await app.close();
+  });
+
+  it('binds the receipt to the exact request: a receipt for another request is rejected', async () => {
+    const t = setup();
+    const router = await seedRouter(t);
+    const onboardingId = await register(router);
+    await activate(router, onboardingId);
+
+    const app = appFor(t);
+    await app.ready();
+
+    const signed = signedEnvelope();
+    const body = JSON.stringify({ asOf: '2026-09-16' });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/dispatch',
+      payload: { envelope: signed, body },
+    });
+    expect(response.statusCode).toBe(202);
+
+    // The genuine receipt verifies for its own request ...
+    expect(
+      verifySignedReceipt(
+        response.body,
+        {
+          expectedRequestId: signed.requestId,
+          expectedCorrelationId: signed.correlationId,
+          expectedBodyHash: sha256Hex(body),
+        },
+        verification,
+      ).ok,
+    ).toBe(true);
+
+    // ... and is REJECTED when presented as acceptance of a different request.
+    const other = verifySignedReceipt(
+      response.body,
+      {
+        expectedRequestId: 'req-00000002',
+        expectedCorrelationId: signed.correlationId,
+        expectedBodyHash: sha256Hex(body),
+      },
+      verification,
+    );
+    expect(other.ok).toBe(false);
+    if (other.ok) throw new Error('unreachable');
+    expect(other.reason).toBe('RECEIPT_REQUEST_BINDING_MISMATCH');
+
+    // ... or as acceptance of a different body (replay of a different payload).
+    const otherBody = verifySignedReceipt(
+      response.body,
+      {
+        expectedRequestId: signed.requestId,
+        expectedCorrelationId: signed.correlationId,
+        expectedBodyHash: sha256Hex('{"asOf":"2026-09-17"}'),
+      },
+      verification,
+    );
+    expect(otherBody.ok).toBe(false);
+    if (otherBody.ok) throw new Error('unreachable');
+    expect(otherBody.reason).toBe('RECEIPT_BODY_HASH_MISMATCH');
+
+    await app.close();
+  });
+
+  it('rejects a tampered acceptance receipt and an untrusted issuer', async () => {
+    const t = setup();
+    const router = await seedRouter(t);
+    const onboardingId = await register(router);
+    await activate(router, onboardingId);
+
+    const app = appFor(t);
+    await app.ready();
+
+    const signed = signedEnvelope();
+    const body = JSON.stringify({ asOf: '2026-09-16' });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/dispatch',
+      payload: { envelope: signed, body },
+    });
+    expect(response.statusCode).toBe(202);
+
+    const binding = {
+      expectedRequestId: signed.requestId,
+      expectedCorrelationId: signed.correlationId,
+      expectedBodyHash: sha256Hex(body),
+    };
+
+    // Tamper with the signed body: the receipt hash no longer matches.
+    const parsed = JSON.parse(response.body) as Record<string, unknown>;
+    parsed['acceptedAt'] = String(NOW + 1);
+    const tampered = verifySignedReceipt(JSON.stringify(parsed), binding, verification);
+    expect(tampered.ok).toBe(false);
+    if (tampered.ok) throw new Error('unreachable');
+    expect(tampered.reason).toBe('RECEIPT_HASH_MISMATCH');
+
+    // A receipt from an issuer the verifier does not trust is refused.
+    const untrusted = verifySignedReceipt(response.body, binding, {
+      ...verification,
+      expectedIssuer: 'some-other-service',
+    });
+    expect(untrusted.ok).toBe(false);
+    if (untrusted.ok) throw new Error('unreachable');
+    expect(untrusted.reason).toBe('RECEIPT_ISSUER_UNTRUSTED');
+
+    // A receipt signed with the wrong secret is refused.
+    const wrongSecret = verifySignedReceipt(response.body, binding, {
+      ...verification,
+      secret: 'not-a-real-hub-receipt-secret',
+    });
+    expect(wrongSecret.ok).toBe(false);
+    if (wrongSecret.ok) throw new Error('unreachable');
+    expect(wrongSecret.reason).toBe('RECEIPT_SIGNATURE_INVALID');
+
+    await app.close();
+  });
+
+  it('acceptance is NOT execution: no downstream receipt exists until the worker dispatches', async () => {
+    const t = setup();
+    const router = await seedRouter(t);
+    const onboardingId = await register(router);
+    await activate(router, onboardingId);
+
+    const app = appFor(t);
+    await app.ready();
+
+    const signed = signedEnvelope();
+    const body = JSON.stringify({ asOf: '2026-09-16' });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/dispatch',
+      payload: { envelope: signed, body },
+    });
+    expect(response.statusCode).toBe(202);
+
+    const verified = verifySignedReceipt(
+      response.body,
+      {
+        expectedRequestId: signed.requestId,
+        expectedCorrelationId: signed.correlationId,
+        expectedBodyHash: sha256Hex(body),
+      },
+      verification,
+    );
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) throw new Error('unreachable');
+    // The Hub-issued receipt is an ACCEPTANCE acknowledgement only.
+    expect(verified.receipt.status).toBe('ACCEPTED');
+    expect(verified.receipt.issuer).toBe(RECEIPT_ISSUER);
+    // No downstream execution receipt has been recorded at acceptance time.
+    expect(await receiptRows(t)).toHaveLength(0);
 
     await app.close();
   });

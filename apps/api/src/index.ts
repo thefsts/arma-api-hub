@@ -1,5 +1,6 @@
 export { buildApp } from './app.js';
 export type {
+  AcceptanceReceiptSigner,
   BuildAppOptions,
   GovernedDispatchEnqueueInput,
   GovernedDispatchEnqueueResult,
@@ -10,3 +11,13 @@ export type {
   OperationalEventInput,
   OperationalEventRecord,
 } from './operations.js';
+export {
+  buildRuntimeBoundaries,
+  createHttpDurableOperationsSink,
+  createHttpGovernedDispatchEnqueuer,
+  createIdentitySecretResolver,
+  parseIdentitySecrets,
+  type FetchLike,
+  type HttpBoundaryOptions,
+  type RuntimeBoundaries,
+} from './runtime.js';

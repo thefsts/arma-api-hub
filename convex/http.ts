@@ -24,8 +24,10 @@
 // the guardrails still report 0 public Convex functions.
 
 import { httpRouter } from 'convex/server';
+import type { Infer } from 'convex/values';
 import { httpAction } from './_generated/server';
 import { internal } from './_generated/api';
+import type { operationalEventInputValidator } from './lib/validators';
 
 const MAX_BODY_BYTES = 131_072;
 const MAX_CLOCK_SKEW_MS = 60_000;
@@ -672,6 +674,138 @@ http.route({
       return jsonResponse({ metadataValidated, verificationKind: 'METADATA_ONLY' }, 200);
     } catch {
       return errorResponse('RECEIPT_METADATA_VALIDATION_REJECTED', 409);
+    }
+  }),
+});
+
+// ============================================================================
+// Durable operations endpoints (bearer: ARMA_OPERATIONS_AUTH_TOKEN)
+//
+// These back the Hub API's DURABLE OPERATIONS SINK. They are least-privilege:
+// the operations token is NOT the queue token, NOT the routing-gate token and
+// NOT the receipts token. A compromised operations token can only record and
+// read bounded operational signals \u2014 it cannot touch the queue, the routing
+// authority or any receipt.
+//
+// Category and severity are server-derived from the closed event kind; a
+// caller cannot assert them, and `complianceClaim`/`certificationClaim` are
+// forced to the literal 'NONE'.
+// ============================================================================
+
+function operationsActor(): string {
+  const actor = process.env.ARMA_OPERATIONS_ACTOR;
+  return typeof actor === 'string' && actor.length > 0 ? actor : 'service:api-hub-api';
+}
+
+function optionalStr(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+http.route({
+  path: '/operations/events',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+
+    const eventId = str(body, 'eventId');
+    const eventKind = str(body, 'eventKind');
+    const environment = str(body, 'environment');
+    const observedAt = num(body, 'observedAt');
+    if (eventId === null || eventKind === null || environment === null || observedAt === null) {
+      return errorResponse('INVALID_OPERATIONAL_EVENT', 400);
+    }
+
+    type OperationalEventInput = Infer<typeof operationalEventInputValidator>;
+    const event: OperationalEventInput = {
+      eventId,
+      eventKind: eventKind as OperationalEventInput['eventKind'],
+      environment: environment as OperationalEventInput['environment'],
+      observedAt,
+      complianceClaim: 'NONE' as const,
+      certificationClaim: 'NONE' as const,
+      ...(optionalStr(body, 'serviceId') !== undefined
+        ? { serviceId: optionalStr(body, 'serviceId') }
+        : {}),
+      ...(optionalStr(body, 'tenantId') !== undefined
+        ? { tenantId: optionalStr(body, 'tenantId') }
+        : {}),
+      ...(optionalStr(body, 'productId') !== undefined
+        ? { productId: optionalStr(body, 'productId') }
+        : {}),
+      ...(optionalStr(body, 'connectorId') !== undefined
+        ? { connectorId: optionalStr(body, 'connectorId') }
+        : {}),
+      ...(optionalStr(body, 'vendorId') !== undefined
+        ? { vendorId: optionalStr(body, 'vendorId') }
+        : {}),
+      ...(optionalStr(body, 'credentialId') !== undefined
+        ? { credentialId: optionalStr(body, 'credentialId') }
+        : {}),
+      ...(optionalStr(body, 'incidentRef') !== undefined
+        ? { incidentRef: optionalStr(body, 'incidentRef') }
+        : {}),
+      ...(optionalStr(body, 'subjectRef') !== undefined
+        ? { subjectRef: optionalStr(body, 'subjectRef') }
+        : {}),
+      ...(optionalStr(body, 'reason') !== undefined ? { reason: optionalStr(body, 'reason') } : {}),
+    };
+
+    try {
+      const id = await ctx.runMutation(internal.observability.recordServiceOperationalEvent, {
+        event,
+        actor: operationsActor(),
+      });
+      return jsonResponse({ eventId: id, durability: 'DURABLE', authoritative: true }, 201);
+    } catch {
+      return errorResponse('OPERATIONAL_EVENT_REJECTED', 409);
+    }
+  }),
+});
+
+http.route({
+  path: '/operations/events/list',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const environment = str(body, 'environment');
+    const from = num(body, 'from');
+    const to = num(body, 'to');
+    if (environment === null || from === null || to === null) {
+      return errorResponse('INVALID_QUERY', 400);
+    }
+    const limit = body['limit'] === undefined ? undefined : num(body, 'limit');
+    if (body['limit'] !== undefined && (limit === null || limit < 1)) {
+      return errorResponse('INVALID_LIMIT', 400);
+    }
+    try {
+      const events = await ctx.runQuery(internal.observability.listServiceOperationalEvents, {
+        actor: operationsActor(),
+        environment,
+        from,
+        to,
+        ...(optionalStr(body, 'eventKind') !== undefined
+          ? { eventKind: optionalStr(body, 'eventKind') }
+          : {}),
+        ...(optionalStr(body, 'incidentRef') !== undefined
+          ? { incidentRef: optionalStr(body, 'incidentRef') }
+          : {}),
+        ...(optionalStr(body, 'tenantId') !== undefined
+          ? { tenantId: optionalStr(body, 'tenantId') }
+          : {}),
+        ...(limit !== undefined && limit !== null ? { limit } : {}),
+      });
+      return jsonResponse({ events, durability: 'DURABLE', authoritative: true }, 200);
+    } catch {
+      return errorResponse('OPERATIONAL_EVENT_QUERY_REJECTED', 409);
     }
   }),
 });

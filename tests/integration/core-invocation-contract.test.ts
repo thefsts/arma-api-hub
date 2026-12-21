@@ -40,8 +40,8 @@ import {
 } from '../../apps/worker/src/boundary.js';
 
 const NOW = 1_700_000_000_000;
-const SECRET = 'test-signing-secret-0000000000000001';
-const RECEIPT_SECRET = 'test-receipt-secret-0000000000000001';
+const SECRET = 'test-only-signing-secret-00000001';
+const RECEIPT_SECRET = 'test-only-receipt-secret-00000001';
 const ISSUER = 'compliance-core';
 const KEY_ID = 'core-receipt-key-0001';
 const SERVICE_IDENTITY = 'arma-hub-development';
@@ -116,7 +116,7 @@ function deps(over: Partial<DevelopmentBoundaryDeps> = {}): DevelopmentBoundaryD
   return {
     routingGateUrl: 'https://hub.example.test',
     coreEndpoint: CORE_BASE,
-    internalAuthToken: 'routing-gate-token-000000000001',
+    internalAuthToken: 'synthetic-routing-gate-token-0001',
     serviceIdentity: SERVICE_IDENTITY,
     credentialReference: CRED_REF,
     credentialKeyId: CRED_REF,
