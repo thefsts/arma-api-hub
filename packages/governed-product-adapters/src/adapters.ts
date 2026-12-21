@@ -135,3 +135,8 @@ export function createLawShieldAdapter(config: ReferenceAdapterConfig): Referenc
 export function createQualivantaAdapter(config: ReferenceAdapterConfig): ReferenceAdapter {
   return createReferenceAdapter(manifestFor('qualivanta'), config);
 }
+
+/** REGIVANTA — operational observations, drift and control-relevant evidence. */
+export function createRegivantaAdapter(config: ReferenceAdapterConfig): ReferenceAdapter {
+  return createReferenceAdapter(manifestFor('regivanta'), config);
+}

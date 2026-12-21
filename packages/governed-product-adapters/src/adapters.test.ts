@@ -1,6 +1,6 @@
 // Reference adapter tests.
 //
-// Proves each of the four reference adapters (a) consumes its authoritative
+// Proves each of the reference adapters (a) consumes its authoritative
 // manifest unchanged, (b) exposes only routable operations, (c) compiles to a
 // Core onboarding manifest that carries the full version triple, and (d) never
 // opens a direct Core path.
@@ -19,6 +19,7 @@ import {
   createLawShieldAdapter,
   createPatchesAdapter,
   createQualivantaAdapter,
+  createRegivantaAdapter,
 } from './index.js';
 
 const allow = () => ({ ok: true as const, body: '{"accepted":true}', correlationId: 'corr-hub' });
@@ -28,6 +29,7 @@ const factories = {
   patches: createPatchesAdapter,
   'arma-law-shield': createLawShieldAdapter,
   qualivanta: createQualivantaAdapter,
+  regivanta: createRegivantaAdapter,
 } as const;
 
 function baseConfig(manifest: (typeof REFERENCE_MANIFESTS)[number]) {
@@ -44,12 +46,13 @@ function baseConfig(manifest: (typeof REFERENCE_MANIFESTS)[number]) {
 }
 
 describe('reference adapters', () => {
-  it('ships exactly the four first-wave reference products', () => {
+  it('ships exactly the five reference products', () => {
     expect(REFERENCE_MANIFESTS.map((m) => m.productId)).toEqual([
       'arma-system-360',
       'arma-law-shield',
       'patches',
       'qualivanta',
+      'regivanta',
     ]);
   });
 
