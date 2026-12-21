@@ -297,44 +297,58 @@ Convert the `it.fails` to `it` and keep the assertions unchanged.
 
 ---
 
-## SEC-03 — Receipts are marked verified without hash/signature verification
+## SEC-03 — Receipt metadata is stamped without hash/credential validation
 
 **Status:** FIXED (convergence candidate `phase9/final-api-hub-convergence`).
 
 ### Required behaviour
 
-`receipts.markVerified` must refuse to stamp `verifiedAt` unless the recorded
-receipt is cryptographically consistent: the `bodyHash` must be a valid SHA-256
-digest, and the receipt's `keyId`/`serviceId` must bind to a provisioned,
-non-revoked credential version. A receipt with a malformed body hash or an
-unprovisioned/revoked signing credential must never be marked verified.
+The receipt validation mutation must refuse to stamp a validation timestamp
+unless the recorded receipt is internally consistent: the `bodyHash` must be a
+valid SHA-256 digest, and the receipt's `keyId`/`serviceId` must bind to a
+provisioned, non-revoked credential version. A receipt with a malformed body
+hash or an unprovisioned/revoked signing credential must never be stamped.
 
 ### Observed behaviour
 
-`markVerified` patched `verifiedAt` unconditionally whenever the receipt record
-existed, without validating the body hash or the signing credential. A receipt
-recorded with a malformed (non-SHA-256) body hash, or a mismatched hash, was
-still marked verified.
+The original `markVerified` patched `verifiedAt` unconditionally whenever the
+receipt record existed, without validating the body hash or the signing
+credential. A receipt recorded with a malformed (non-SHA-256) body hash was
+still stamped.
 
 ### Impact
 
-A forged or corrupted receipt could be recorded as verified, undermining the
+A forged or corrupted receipt could be recorded as validated, undermining the
 signed-receipt evidence chain that downstream compliance relies on.
 
 ### Resolution (Chat 1, convergence candidate `phase9/final-api-hub-convergence`)
 
-`convex/receipts.ts` `markVerified` now fails closed (returns `false`, no
-`verifiedAt` stamp) unless: (1) `bodyHash` matches `/^[0-9a-f]{64}$/`; and
-(2) a `credentialVersions` row exists for the receipt's `keyId` and `serviceId`
-in state `ACTIVE` or `RETIRED` (a `PENDING` or `REVOKED` version cannot vouch
-for a receipt; a `RETIRED` version can, as it may have signed before rotation).
+`convex/receipts.ts` now fails closed (returns `false`, no timestamp) unless:
+(1) `bodyHash` matches `/^[0-9a-f]{64}$/`; and (2) a `credentialVersions` row
+exists for the receipt's `keyId` and `serviceId` in state `ACTIVE` or `RETIRED`
+(a `PENDING` or `REVOKED` version cannot vouch for a receipt; a `RETIRED`
+version can, as it may have signed before rotation).
+
+**PM finding 5 correction (Chat 1 / P0 final closeout).** The mutation was
+renamed `markVerified` -> `markMetadataValidated`, the field `verifiedAt` ->
+`metadataValidatedAt`, and a `verificationKind: 'METADATA_ONLY'` discriminator
+was added. The HTTP route moved from `/receipts/verify` to
+`/receipts/metadata-validate` and returns `{metadataValidated,
+verificationKind: 'METADATA_ONLY'}`. This is **metadata validation, not
+cryptographic verification**: the Hub never stores the receipt signature value,
+so it cannot verify a signature. Cryptographic verification happens in
+`@arma/compliance-core-client`'s `verifySignedReceipt`, which holds the trusted
+secret. No field name or response key may be read as proof that a signature was
+checked.
 
 ### Evidence
 
 `tests/certification/expanded-security-certification.test.ts` — tests
-`refuses to mark a receipt verified when its body hash is not a valid SHA-256
-digest` and `refuses to mark a receipt verified when its body hash mismatches
-the recorded body`, both normal passing `it` with unchanged assertions.
+`refuses to mark receipt metadata validated when its body hash is not a valid
+SHA-256 digest` and `refuses to mark receipt metadata validated when its
+credential is not provisioned`, both normal passing `it` with unchanged
+assertions. `tests/integration/governed-ingress-e2e.test.ts` asserts
+`metadataValidatedAt` is a number and `verificationKind === 'METADATA_ONLY'`.
 
 ---
 

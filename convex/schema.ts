@@ -358,7 +358,16 @@ export default defineSchema({
     keyId: v.string(),
     bodyHash: v.string(),
     issuedAt: v.number(),
-    verifiedAt: v.optional(v.number()),
+    // PM finding 5: this timestamp records that the receipt's METADATA was
+    // validated (well-formed SHA-256 body hash + a provisioned, non-revoked
+    // credential version bound to the recorded service). It is NOT a
+    // cryptographic verification of a signature: the Hub never holds the
+    // receipt signature value, so it cannot verify one. Never read this field
+    // as proof that a signature was checked.
+    metadataValidatedAt: v.optional(v.number()),
+    // Discriminator so a reader can never mistake the validation above for a
+    // cryptographic verification. Only 'METADATA_ONLY' is ever written.
+    verificationKind: v.optional(v.literal('METADATA_ONLY')),
   })
     .index('by_receiptId', ['receiptId'])
     .index('by_eventId', ['eventId'])

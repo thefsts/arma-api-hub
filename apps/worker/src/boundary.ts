@@ -515,9 +515,18 @@ export class HttpReceiptRecorder implements ReceiptRecorder {
     return { receiptId };
   }
 
+  /**
+   * PM finding 5: this asks the Hub to validate the receipt's METADATA
+   * (well-formed SHA-256 body hash plus a provisioned, non-revoked credential
+   * version bound to the recorded service). It is NOT a cryptographic
+   * verification of the receipt signature: the Hub never holds the signature
+   * value, so it cannot verify one. Cryptographic verification happens in
+   * `@arma/compliance-core-client`'s `verifySignedReceipt`, which is where the
+   * signature is actually checked against the trusted secret.
+   */
   async verify(receiptId: string): Promise<boolean> {
-    const result = await this.call('/verify', { receiptId });
-    return result['verified'] === true;
+    const result = await this.call('/metadata-validate', { receiptId });
+    return result['metadataValidated'] === true;
   }
 }
 

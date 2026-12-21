@@ -114,14 +114,26 @@ export function createGovernedJobHandler(deps: {
         return { ok: false, failureClass: 'AMBIGUOUS', reason: 'RECEIPT_UNCONFIRMED' };
       }
     }
-    // A transport outcome is never a compliance verdict. An AMBIGUOUS outcome
-    // (remote may have accepted) is quarantined for reconciliation; a clean
-    // retryable failure is retried; anything else is terminal.
-    const failureClass: FailureClass = result.transport.ambiguous
-      ? 'AMBIGUOUS'
-      : result.transport.retryable
-        ? 'CLEAN_RETRYABLE'
-        : 'TERMINAL';
+    // A transport outcome is never a compliance verdict.
+    //
+    // PM finding 3: the transport's EXPLICIT delivery disposition is consumed
+    // first. The contract-backed transport sets `disposition` on every failure
+    // (CLEAN_RETRYABLE / AMBIGUOUS / TERMINAL / HELD), so a governance HOLD is
+    // preserved as HELD rather than flattened into a terminal denial, and an
+    // AMBIGUOUS outcome is quarantined rather than blindly retried.
+    //
+    // The `ambiguous`/`retryable` flags remain as a FALLBACK only for
+    // transports that predate the explicit disposition (e.g. a scripted test
+    // double). They can never weaken an explicit disposition.
+    const explicit = result.transport.disposition;
+    const failureClass: FailureClass =
+      explicit !== undefined
+        ? explicit
+        : result.transport.ambiguous === true
+          ? 'AMBIGUOUS'
+          : result.transport.retryable
+            ? 'CLEAN_RETRYABLE'
+            : 'TERMINAL';
     return {
       ok: false,
       failureClass,

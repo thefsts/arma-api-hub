@@ -428,19 +428,22 @@ describe('expanded security: receipts', () => {
     expect(Object.keys(row as Record<string, unknown>)).not.toContain('secret');
   });
 
-  it('markVerified returns false for a receipt that does not exist', async () => {
+  it('markMetadataValidated returns false for a receipt that does not exist', async () => {
     const t = setup();
-    const verified = await t.mutation(internal.receipts.markVerified, {
+    const verified = await t.mutation(internal.receipts.markMetadataValidated, {
       receiptId: 'rcp-does-not-exist',
     });
     expect(verified).toBe(false);
   });
 
   // RESOLVED DEFECT SEC-03 (see docs/qa/DEFECT-REGISTER.md).
-  // `markVerified` now fails closed unless the recorded body hash is a valid
-  // SHA-256 digest and the receipt binds to a provisioned credential version
-  // for its service; a receipt with a malformed body hash is never verified.
-  it('refuses to mark a receipt verified when its body hash is not a valid SHA-256 digest', async () => {
+  // `markMetadataValidated` now fails closed unless the recorded body hash is a
+  // valid SHA-256 digest and the receipt binds to a provisioned credential
+  // version for its service.
+  //
+  // PM finding 5: this is METADATA validation, not cryptographic verification.
+  // The Hub never stores the receipt signature value, so it cannot verify one.
+  it('refuses to mark receipt metadata validated when its body hash is not a valid SHA-256 digest', async () => {
     const t = setup();
     const receiptId = (await t.mutation(internal.receipts.record, {
       receiptId: 'rcp-forged-0001',
@@ -450,13 +453,14 @@ describe('expanded security: receipts', () => {
       keyId: CRED_REF,
       bodyHash: 'not-a-sha256-digest',
     })) as string;
-    const verified = await t.mutation(internal.receipts.markVerified, { receiptId });
+    const verified = await t.mutation(internal.receipts.markMetadataValidated, { receiptId });
     expect(verified).toBe(false);
   });
 
-  // RESOLVED DEFECT SEC-03 (same root cause): a mismatched body hash is
-  // rejected because verification is now performed before stamping `verifiedAt`.
-  it('refuses to mark a receipt verified when its body hash mismatches the recorded body', async () => {
+  // RESOLVED DEFECT SEC-03 (same root cause): a receipt whose keyId/serviceId
+  // does not bind to a provisioned credential version is rejected before
+  // `metadataValidatedAt` is stamped.
+  it('refuses to mark receipt metadata validated when its credential is not provisioned', async () => {
     const t = setup();
     const receiptId = (await t.mutation(internal.receipts.record, {
       receiptId: 'rcp-mismatch-0001',
@@ -466,8 +470,8 @@ describe('expanded security: receipts', () => {
       keyId: CRED_REF,
       bodyHash: 'd'.repeat(64),
     })) as string;
-    // No expected-hash / signature check exists on the verification path.
-    const verified = await t.mutation(internal.receipts.markVerified, { receiptId });
+    // No credentialVersions row exists for this keyId/serviceId pair.
+    const verified = await t.mutation(internal.receipts.markMetadataValidated, { receiptId });
     expect(verified).toBe(false);
   });
 });

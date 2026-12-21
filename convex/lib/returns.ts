@@ -277,7 +277,8 @@ export const receiptRecordDoc = v.object({
   keyId: v.string(),
   bodyHash: v.string(),
   issuedAt: v.number(),
-  verifiedAt: v.optional(v.number()),
+  metadataValidatedAt: v.optional(v.number()),
+  verificationKind: v.optional(v.literal('METADATA_ONLY')),
 });
 
 export const connectorHealthDoc = v.object({

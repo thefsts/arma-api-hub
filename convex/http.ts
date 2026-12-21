@@ -647,8 +647,15 @@ http.route({
   }),
 });
 
+// PM finding 5: this endpoint performs METADATA VALIDATION, not cryptographic
+// verification. The Hub stores only hashes and key references for a receipt and
+// never holds the receipt signature value or the issuer's verification secret,
+// so there is nothing here that could be cryptographically verified. The route
+// name, the response field and the stored discriminator all say so explicitly.
+// Cryptographic receipt verification happens at the party that holds the
+// verification secret (`verifySignedReceipt` in `@arma/compliance-core-client`).
 http.route({
-  path: '/receipts/verify',
+  path: '/receipts/metadata-validate',
   method: 'POST',
   handler: httpAction(async (ctx, request) => {
     if (!isAuthorized(request, process.env.ARMA_RECEIPTS_AUTH_TOKEN)) {
@@ -659,10 +666,12 @@ http.route({
     const receiptId = str(body, 'receiptId');
     if (receiptId === null) return errorResponse('INVALID_RECEIPT', 400);
     try {
-      const verified = await ctx.runMutation(internal.receipts.markVerified, { receiptId });
-      return jsonResponse({ verified }, 200);
+      const metadataValidated = await ctx.runMutation(internal.receipts.markMetadataValidated, {
+        receiptId,
+      });
+      return jsonResponse({ metadataValidated, verificationKind: 'METADATA_ONLY' }, 200);
     } catch {
-      return errorResponse('RECEIPT_VERIFY_REJECTED', 409);
+      return errorResponse('RECEIPT_METADATA_VALIDATION_REJECTED', 409);
     }
   }),
 });

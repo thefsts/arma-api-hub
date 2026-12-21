@@ -11,7 +11,7 @@
 //             -> trusted routing gate            internal.productOnboardings.route
 //               -> credential resolution         credentialReference -> signing material
 //                 -> authorized destination      ComplianceCoreTransport (spy)
-//                   -> verified receipt          /receipts/record + /receipts/verify
+//                   -> receipt metadata validated /receipts/record + /receipts/metadata-validate
 //
 // The API process never dispatches governed work itself and never holds a
 // destination credential: an accepted request is durably enqueued and only the
@@ -314,13 +314,15 @@ describe('governed ingress — executable end-to-end path', () => {
     expect(calls[0]?.correlationId).toBe('corr-0000001');
     expect(typeof result?.receiptId).toBe('string');
 
-    // 4. The receipt is durable and verified (not merely returned).
+    // 4. The receipt is durable and its METADATA is validated (not merely
+    //    returned). This is metadata validation, not signature verification.
     const receipts = await receiptRows(t);
     expect(receipts).toHaveLength(1);
     expect(receipts[0]?.eventId).toBe(signed.requestId);
     expect(receipts[0]?.serviceId).toBe(ROUTING_IDENTITY);
     expect(receipts[0]?.keyId).toBe(CRED_REF);
-    expect(typeof receipts[0]?.verifiedAt).toBe('number');
+    expect(typeof receipts[0]?.metadataValidatedAt).toBe('number');
+    expect(receipts[0]?.verificationKind).toBe('METADATA_ONLY');
 
     // 5. The job is ACKED in the database — no accepted work is left behind.
     const acked = await jobRow(t, signed.requestId);
