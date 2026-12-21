@@ -57,7 +57,6 @@ import {
   ownershipValidator,
   principalTypeValidator,
   roleValidator,
-  resendAcceptanceStatusValidator,
   resendEventTypeValidator,
   resendForwardStatusValidator,
   resendOwnershipScopeValidator,
