@@ -28,6 +28,10 @@ Commits added by this lane on PR #8:
 - `0406361` — **PM HOLD corrections**: trusted configuration binding, explicit
   disposition preservation, response/receipt validation, health freshness,
   worker boundary rewrite, new fixtures and tests
+- **PM verification checkpoint follow-up (this commit):** preserve
+  `accepted` / `receiptStatus` on `GovernedResult` and separate the originating
+  signed service identity from the Hub-to-Core authenticated principal. Exact
+  PR head SHA and CI are recorded in PR #8 checks after push.
 
 ## 2. Architecture alignment assessment
 
@@ -139,6 +143,84 @@ implemented in `0406361`.
   `apps/worker/src/retry.ts` (not edited here).
 - Remaining blockers: Core #46 and AI Hub #10 (see §8).
 
+## 3A. PM verification checkpoint follow-up
+
+The PM verification checkpoint of 2026-12-21 accepted head `db69f84` as an SDK
+source candidate for convergence (not merge/live approval) and asked for one
+narrow follow-up. Both items are implemented and tested here without claiming
+completion, merging, deploying, or editing `apps/worker`.
+
+### Follow-up #1 — Preserve acceptance / duplicate state on `GovernedResult`
+
+`client.ts` previously discarded `HubResponse.accepted` / `HubResponse.receiptStatus`
+when building a successful `GovernedResult`. It now preserves them on a
+backwards-compatible typed result:
+
+- `transport.ts` exports `HubReceiptStatus = 'ACCEPTED' | 'DUPLICATE'`.
+- `GovernedSuccess<T>` (`errors.ts`) gains optional `accepted?: boolean` and
+  `receiptStatus?: HubReceiptStatus`; existing callers that ignore these fields
+  are unaffected.
+- `client.ts` copies `accepted` / `receiptStatus` onto the frozen success object
+  only when the transport supplied them, alongside `correlationId` /
+  `requestId`.
+- **Honesty invariant preserved:** `accepted: true` / `receiptStatus: 'ACCEPTED'`
+  is acceptance, **not** completion — no `completed`, `verdict`, or `compliant`
+  field is ever added. A `DUPLICATE` receipt is preserved distinctly.
+- Tested in `tests/integration/governed-product-client-dispositions.test.ts`
+  (4 new tests): ACCEPTED preserved, DUPLICATE preserved, backwards-compatible
+  `undefined` when the transport omits them, and correlation/request binding
+  preserved alongside acceptance state.
+
+### Follow-up #2 — Originating signed identity vs Hub-to-Core principal
+
+The PM asked to confirm with Core PM #46 the distinction between the
+**originating signed service identity** (the product identity in the governed
+envelope) and the **Hub-to-Core authenticated principal** (the identity the Hub
+presents to Core). `core-transport.ts` previously required equality with
+`endpoint.serviceIdentityId` and passed that same identity to the invoker.
+
+Implemented approved binding without weakening authentication or inventing an
+endpoint or authority:
+
+- `CoreInvocationBase` gains optional `originatingServiceIdentityId` and
+  `tenantId` (audit metadata); the invoker's `serviceIdentityId` is always the
+  confirmed Hub principal `endpoint.serviceIdentityId`.
+- `CoreServiceTransportConfig` gains optional
+  `approvedOriginatingIdentities?: readonly CoreOriginatingBinding[]`, where
+  `CoreOriginatingBinding = { serviceIdentityId: string; tenantIds: readonly string[] }`.
+- `resolveOriginatingIdentity(signed, config)`:
+  - **No bindings configured** → legacy single-identity mode, fail-closed:
+    the signed identity must still equal `endpoint.serviceIdentityId`, else
+    `AUTHENTICATION_FAILED`.
+  - **Bindings configured** → the signed identity must match an approved
+    binding (`AUTHENTICATION_FAILED` otherwise) and its `tenantId` must be in
+    that binding's `tenantIds` (`TENANT_DENIED` otherwise). Both are `TERMINAL`
+    and returned **before** any invoker dispatch.
+  - Malformed bindings (empty list, blank identity, empty tenant list, blank
+    tenant) fail closed at construction with `CORE_ORIGINATING_BINDING_INVALID`.
+- Multiple approved originating products/tenants can therefore relay through
+  one confirmed Hub principal while Core still authenticates a single Hub
+  identity and receives the originating identity/tenant for audit.
+- Tested in `tests/integration/compliance-core-transport-adapter.test.ts`
+  (5 new tests): multi-product/tenant relay with Hub principal + audit fields,
+  unapproved identity → `AUTHENTICATION_FAILED` (no dispatch), approved
+  identity + unapproved tenant → `TENANT_DENIED` (no dispatch), malformed
+  bindings → `CORE_ORIGINATING_BINDING_INVALID`, and legacy single-identity
+  fail-closed mode.
+- **Still pending Core PM #46 confirmation:** the live Core-side acceptance of
+  the originating-identity/tenant audit fields and the Hub principal binding.
+  Until confirmed, this is a typed, fail-closed contract only — no invented
+  endpoint and no new authority.
+
+### Constraints honoured
+
+- `apps/worker/**` not edited; no operational monitoring or Chat 4 certification
+  touched.
+- No merge, no deploy, no product activation, no replacement infrastructure, no
+  spending.
+- Resend #14 remains a versioned contract coordinated with Chat 3; no duplicate
+  implementation was introduced.
+
 ## 4. Implemented contract mappings
 
 See `docs/integration/PHASE9-CHAT2-CONTRACT-MAPPINGS.md` for full detail.
@@ -172,7 +254,24 @@ the synthetic fixture) and `coreBinding` (subject/correlation/body-hash) so Chat
 4 conformance can verify the Core receipt pair independently. Cross-key
 verification (Hub key material against a Core receipt) is rejected by test.
 
-## 5. Files changed (this segment, `0406361`)
+## 5. Files changed
+
+### PM verification checkpoint follow-up (this commit)
+
+- `packages/governed-product-client/src/transport.ts` — `HubReceiptStatus`
+- `packages/governed-product-client/src/errors.ts` — optional `accepted` /
+  `receiptStatus` on `GovernedSuccess`
+- `packages/governed-product-client/src/client.ts` — preserve acceptance state
+- `packages/compliance-core-client/src/core-transport.ts` —
+  `CoreOriginatingBinding`, `approvedOriginatingIdentities`,
+  `assertOriginatingBindings`, `resolveOriginatingIdentity`, invoker
+  `originatingServiceIdentityId` / `tenantId`
+- `tests/integration/compliance-core-transport-adapter.test.ts` (59 tests, +5)
+- `tests/integration/governed-product-client-dispositions.test.ts` (11 tests, +4)
+- `docs/integration/PHASE9-CHAT2-DELIVERY-REPORT.md` (this file)
+- `docs/integration/WORKER-BOUNDARY-ADAPTER-CONTRACT.md` (invoker/binding note)
+
+### PM HOLD corrections (`0406361`)
 
 - `packages/compliance-core-client/src/index.ts` — `DeliveryDisposition`,
   explicit fields on `TransportResult`
@@ -201,11 +300,12 @@ No change to `apps/worker/**`, operational monitoring, Chat 4 certification, or
 - **Full `pnpm validate` passes (EXIT=0):** format:check, lint, typecheck,
   convex:guardrails, test, build (19 tasks), secret:scan (clean, 331 tracked
   files), deps:check (19 packages clean).
-- **Tests:** **393 passed / 393**, **28 files**.
-  - `compliance-core-transport-adapter.test.ts`: 54 tests (positive + hostile +
-    PM #1/#2/#3 blocks).
+- **Tests:** **402 passed / 402**, **28 files** (after the PM follow-up).
+  - `compliance-core-transport-adapter.test.ts`: 59 tests (positive + hostile +
+    PM #1/#2/#3 blocks + 5 originating-identity binding tests).
   - `http-transport.test.ts`: 37 tests.
-  - `governed-product-client-dispositions.test.ts`: 7 tests.
+  - `governed-product-client-dispositions.test.ts`: 11 tests (7 + 4 acceptance
+    state tests).
   - `governed-product-fixtures.test.ts`: 7 tests.
 - **Hostile coverage:** cross-tenant, cross-environment, cross-version, invalid
   signature, untrusted issuer/key, request-binding / correlation / body-hash
@@ -235,9 +335,12 @@ No change to `apps/worker/**`, operational monitoring, Chat 4 certification, or
   certification code was modified.
 - **Shared contracts with Chat 1:** `TransportResult` gained explicit
   `disposition` + `correlationId`; `HubResponse` gained optional `disposition` /
-  `accepted` / `receiptStatus`; Chat 1 must add `HELD` to `FailureClass` in
-  `apps/worker/src/retry.ts`. No schema change to `apiErrorSchema` or
-  `signedReceiptSchema`.
+  `accepted` / `receiptStatus`; `GovernedSuccess` gained optional `accepted` /
+  `receiptStatus`; `CoreInvocationBase` gained optional
+  `originatingServiceIdentityId` / `tenantId` and
+  `CoreServiceTransportConfig` gained optional `approvedOriginatingIdentities`;
+  Chat 1 must add `HELD` to `FailureClass` in `apps/worker/src/retry.ts`. No
+  schema change to `apiErrorSchema` or `signedReceiptSchema`.
 
 ## 8. Remaining cross-system dependencies / blockers
 
@@ -245,13 +348,21 @@ No change to `apps/worker/**`, operational monitoring, Chat 4 certification, or
   invocation contract confirmation for the Convex service functions
   (owner-confirmed endpoint contract or sanctioned invoker binding), service
   authentication mechanism, credential-reference resolution contract, version
-  confirmation, and scope/operation registry reconciliation. Until confirmed the
-  adapter **fails closed** (`CORE_ENDPOINT_UNCONFIRMED` /
+  confirmation, and scope/operation registry reconciliation. **Also pending:**
+  confirmation of the originating signed service identity vs Hub-to-Core
+  authenticated principal binding (the `originatingServiceIdentityId` /
+  `tenantId` audit fields and `approvedOriginatingIdentities` config) —
+  implemented as a typed, fail-closed contract only. Until confirmed the adapter
+  **fails closed** (`CORE_ENDPOINT_UNCONFIRMED` /
   `createUnconfirmedCoreTransport`).
 - **AI Hub (`fsts-ai-hub` issue #10 — inaccessible):** `/v1/operations`
-  connector shape, service identity, receipt issuer/key material, and rotation
-  procedure. See `docs/integration/AI-HUB-RECONCILIATION.md`. No competing
-  connector introduced.
+  connector shape, service identity, **canonical receipt issuer / key / rotation
+  procedure**, and connector agreement. See
+  `docs/integration/AI-HUB-RECONCILIATION.md`. No competing connector
+  introduced.
+- **Resend #14 (versioned contract, coordinate with Chat 3):** remains a
+  versioned contract coordinated with Chat 3; no duplicate implementation was
+  introduced in this lane.
 - **AI Hub PR #6 `cb7e7bc3` receipt verification alignment (cross-repo,
   blocked):** this lane aligns to the shared `verifySignedReceipt` contract; the
   AI Hub side cannot be edited from this repository.

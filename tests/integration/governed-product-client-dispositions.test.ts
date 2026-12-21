@@ -129,3 +129,67 @@ describe('governed client — AMBIGUOUS / HELD disposition preservation', () => 
     expect(planRetry('CLEAN_RETRYABLE', schedule, 5).maxAttempts).toBe(5);
   });
 });
+
+describe('governed client — acceptance state preserved (PM follow-up)', () => {
+  it('preserves accepted + receiptStatus ACCEPTED on success', async () => {
+    const { client } = scripted({
+      ok: true,
+      body: '{"accepted":true}',
+      correlationId: 'corr-acc-1',
+      accepted: true,
+      receiptStatus: 'ACCEPTED',
+    });
+    const result = await client.call('evidence.record', INPUT);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.accepted).toBe(true);
+      expect(result.receiptStatus).toBe('ACCEPTED');
+      // Acceptance is NOT completion and never a verdict.
+      expect(Object.keys(result)).not.toContain('completed');
+      expect(Object.keys(result)).not.toContain('verdict');
+      expect(Object.keys(result)).not.toContain('compliant');
+    }
+  });
+
+  it('preserves DUPLICATE receipt status without claiming completion', async () => {
+    const { client } = scripted({
+      ok: true,
+      body: '{}',
+      correlationId: 'corr-acc-2',
+      accepted: true,
+      receiptStatus: 'DUPLICATE',
+    });
+    const result = await client.call('evidence.record', INPUT);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.accepted).toBe(true);
+      expect(result.receiptStatus).toBe('DUPLICATE');
+    }
+  });
+
+  it('stays backwards-compatible when a scripted transport omits acceptance state', async () => {
+    const { client } = scripted({ ok: true, body: '{}', correlationId: 'corr-acc-3' });
+    const result = await client.call('evidence.record', INPUT);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.accepted).toBeUndefined();
+      expect(result.receiptStatus).toBeUndefined();
+    }
+  });
+
+  it('preserves correlationId/requestId alongside acceptance state', async () => {
+    const { client, transport } = scripted((req) => ({
+      ok: true,
+      body: '{}',
+      correlationId: req.correlationId,
+      accepted: true,
+      receiptStatus: 'ACCEPTED',
+    }));
+    const result = await client.call('evidence.record', INPUT);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.correlationId).toBe(transport.sent[0]?.correlationId);
+      expect(result.requestId).toBe(transport.sent[0]?.requestId);
+    }
+  });
+});

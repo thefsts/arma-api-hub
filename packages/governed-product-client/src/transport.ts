@@ -8,6 +8,15 @@
 import type { DeliveryDisposition, GovernedRequest } from '@arma/compliance-core-client';
 
 /**
+ * Verified receipt status for an accepted governed request.
+ *
+ * `ACCEPTED` means the Hub accepted the request for processing.
+ * `DUPLICATE` means an earlier request with the same idempotency key was already
+ * accepted. Neither means completed execution and neither is a compliance verdict.
+ */
+export type HubReceiptStatus = 'ACCEPTED' | 'DUPLICATE';
+
+/**
  * A bounded Hub response. `ok:false` carries exactly one bounded denial code.
  *
  * A successful (`ok:true`) response is an ACCEPTANCE acknowledgement, never
@@ -23,7 +32,7 @@ export type HubResponse =
       /** True when a verified receipt acknowledged acceptance. Acceptance != completion. */
       readonly accepted?: boolean;
       /** Verified receipt status. Acceptance != completion. */
-      readonly receiptStatus?: 'ACCEPTED' | 'DUPLICATE';
+      readonly receiptStatus?: HubReceiptStatus;
     }
   | {
       readonly ok: false;

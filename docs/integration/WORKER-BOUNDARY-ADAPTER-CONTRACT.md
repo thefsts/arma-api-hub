@@ -361,3 +361,21 @@ is never a compliance verdict. Core owns health derivation.
 5. Treat `ACCEPTED` as acceptance for processing, never as completed execution
    or a compliance verdict.
 6. Keep the worker runtime free of any direct Core/Convex access.
+
+## Originating identity vs Hub-to-Core principal (PM follow-up)
+
+The governed envelope carries the **originating signed service identity**
+(`GovernedRequest.serviceIdentityId`) and `tenantId`. The Hub authenticates to
+Core with the confirmed principal `endpoint.serviceIdentityId`; that principal
+is always what `CoreInvocationRequest.serviceIdentityId` receives. The
+originating identity and tenant travel as audit metadata
+(`originatingServiceIdentityId`, `tenantId`).
+
+`CoreServiceTransportConfig.approvedOriginatingIdentities` (list of
+`{ serviceIdentityId, tenantIds }`) declares which originating products/tenants
+may relay through this Hub principal. When configured, an unapproved originating
+identity fails closed with `AUTHENTICATION_FAILED` and an unapproved tenant with
+`TENANT_DENIED` (both `TERMINAL`, before dispatch). When omitted, legacy
+single-identity mode applies: the signed identity must equal
+`endpoint.serviceIdentityId`. Malformed bindings fail closed at construction
+with `CORE_ORIGINATING_BINDING_INVALID`.

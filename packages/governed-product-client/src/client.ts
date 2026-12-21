@@ -374,7 +374,19 @@ export function createGovernedProductClient(config: GovernedClientConfig): Gover
     }
     // 10. classify bounded response. Never a verdict.
     if (response.ok) {
-      return Object.freeze({ ok: true as const, data: response.body, correlationId, requestId });
+      // Preserve the verified acceptance / duplicate state from the transport.
+      // ACCEPTANCE IS NOT COMPLETION: the success result carries no `completed`,
+      // `verdict`, or `compliant` field and never claims execution finished.
+      // Fields are added only when the transport supplied them, so scripted
+      // transports keep the original backwards-compatible shape.
+      return Object.freeze({
+        ok: true as const,
+        data: response.body,
+        correlationId,
+        requestId,
+        ...(response.accepted !== undefined ? { accepted: response.accepted } : {}),
+        ...(response.receiptStatus !== undefined ? { receiptStatus: response.receiptStatus } : {}),
+      });
     }
     const mapped = mapCoreDenial(response.code);
     // Combine the transport's explicit disposition with the denial table using
