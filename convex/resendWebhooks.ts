@@ -281,13 +281,20 @@ async function recordQuarantine(
 async function resolveForwarding(
   ctx: MutationCtx,
   ownership: { destinationEndpointId?: string; serviceId: string },
-): Promise<{ endpointId?: string; enqueue: boolean; notAllowed: boolean }> {
+): Promise<{
+  endpointId?: string;
+  enqueue: boolean;
+  notAllowed: boolean;
+  missingDestination: boolean;
+}> {
   if (!forwardingEnabled()) {
-    return { enqueue: false, notAllowed: false };
+    return { enqueue: false, notAllowed: false, missingDestination: false };
   }
   const endpointId = ownership.destinationEndpointId;
   if (endpointId === undefined) {
-    return { enqueue: false, notAllowed: false };
+    // Forwarding is enabled but no destination is registered for this ownership
+    // record: hold the scoped event without forwarding.
+    return { enqueue: false, notAllowed: false, missingDestination: true };
   }
   const endpoint = await ctx.db
     .query('webhookEndpoints')
@@ -300,9 +307,9 @@ async function resolveForwarding(
     endpoint.serviceId === ownership.serviceId &&
     isAllowedHttpsDestination(endpoint.url);
   if (!allowed) {
-    return { endpointId, enqueue: false, notAllowed: true };
+    return { endpointId, enqueue: false, notAllowed: true, missingDestination: false };
   }
-  return { endpointId, enqueue: true, notAllowed: false };
+  return { endpointId, enqueue: true, notAllowed: false, missingDestination: false };
 }
 
 /**
@@ -412,7 +419,9 @@ async function acceptEventInternal(
   // 5. Forwarding disposition (off by default).
   const forwarding = await resolveForwarding(ctx, ownership);
   let forwardStatus: ForwardStatus = 'NOT_ENQUEUED';
-  if (forwarding.notAllowed) {
+  if (forwarding.missingDestination) {
+    forwardStatus = 'HELD_NO_DESTINATION';
+  } else if (forwarding.notAllowed) {
     forwardStatus = 'HELD_NO_DESTINATION';
     await recordQuarantine(
       ctx,
