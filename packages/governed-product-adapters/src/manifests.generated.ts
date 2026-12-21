@@ -2,7 +2,7 @@
 // Source: contracts/governed-product/reference-adapters/*.manifest.json
 // Regenerate: node scripts/generate-reference-manifests.mjs
 //
-// These are the four reference governed-product manifests. They are DECLARATIONS
+// These are the reference governed-product manifests. They are DECLARATIONS
 // of intent only: they never grant authority, never assert a compliance state,
 // and never carry secret material.
 
@@ -351,6 +351,88 @@ export const qualivantaManifest = {
     ],
   },
 } as const;
+
+/** REGIVANTA Operational Assurance — regivanta (FSTS_OWNED). */
+export const regivantaManifest = {
+  manifestVersion: '1.0.0',
+  integrationVersion: '1.0.0',
+  productId: 'regivanta',
+  displayName: 'REGIVANTA Operational Assurance',
+  productType: 'OTHER_APPROVED',
+  ownership: 'FSTS_OWNED',
+  owner: {
+    team: 'REGIVANTA Operations',
+    contactRef: 'operations@regivanta.invalid',
+    function: 'operations',
+  },
+  supportedEnvironments: ['PREVIEW', 'PRODUCTION'],
+  hubRoute: {
+    routingIdentity: 'svc-regivanta-operations',
+    apiHubContractVersion: '1.0.0',
+    apiHubVersion: '1.0.0',
+    coreVersion: '1.0.0',
+    apiVersion: '1.0.0',
+    directCoreAccess: false,
+  },
+  requiredOperations: ['observation.record', 'drift.record', 'evidence.record'],
+  requiredHubScopes: ['compliance.write', 'evidence.metadata.write'],
+  credentialReference: {
+    required: true,
+    referenceScheme: 'hub-keyid',
+    rotationExpectation: 'ROTATE_ON_SCHEDULE',
+    secretMaterial: false,
+  },
+  evidenceClassifications: {
+    maxClassification: 'CONFIDENTIAL',
+    evidenceSensitive: true,
+    rawSensitiveEvidence: false,
+    referenceOnly: true,
+  },
+  healthExpectations: {
+    healthOperation: 'health.read',
+    readinessContractId: 'compliance-core.health.readiness.v1',
+    maxStalenessMs: 300000,
+  },
+  retryExpectations: {
+    scheduleMs: [1000, 5000, 30000, 120000, 600000],
+    maxAttempts: 5,
+    ambiguousPolicy: 'RECONCILE',
+    heldPolicy: 'PRESERVE',
+  },
+  killSwitch: {
+    required: true,
+    scope: 'PRODUCT',
+    scopeRef: 'regivanta',
+  },
+  conformance: {
+    suiteVersion: '1.0.0',
+    requiredAreas: [
+      'no-direct-core-access',
+      'identity-binding',
+      'tenant-binding',
+      'product-binding',
+      'environment-binding',
+      'scope-enforcement',
+      'operation-enforcement',
+      'credential-references-only',
+      'signing-integrity',
+      'freshness',
+      'nonce-replay',
+      'idempotency',
+      'version-mismatch',
+      'route-mismatch',
+      'suspension',
+      'revocation',
+      'kill-switch',
+      'hub-outage',
+      'core-outage',
+      'bounded-errors',
+      'audit-correlation',
+      'raw-evidence-rejection',
+      'false-compliance-claims',
+    ],
+  },
+} as const;
 /** Registry of the reference adapters, in stable productId order. */
 export const REFERENCE_MANIFESTS: ReadonlyArray<{
   readonly productId: string;
@@ -376,5 +458,10 @@ export const REFERENCE_MANIFESTS: ReadonlyArray<{
     productId: 'qualivanta',
     sourceFile: 'qualivanta.manifest.json',
     manifest: qualivantaManifest as unknown as GovernedProductManifest,
+  },
+  {
+    productId: 'regivanta',
+    sourceFile: 'regivanta.manifest.json',
+    manifest: regivantaManifest as unknown as GovernedProductManifest,
   },
 ]);
