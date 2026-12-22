@@ -10,17 +10,24 @@ import { serviceRequestEnvelopeSchema, validate } from '@arma/contracts';
 import { verifyCanonicalRequestSignature } from '@arma/crypto';
 import { SafeLogger } from '@arma/observability';
 import type { ApiHubConfig } from '@arma/config';
+import { InMemoryReplayGuard, type ReplayGuard } from './replay.js';
 
 export interface BuildAppOptions {
   readonly config: ApiHubConfig;
   /** Resolves the signing secret for a key id. Never logged. */
   readonly resolveSecret?: (keyId: string) => string | null;
   readonly logger?: SafeLogger;
+  /**
+   * Anti-replay nonce guard. Defaults to a bounded in-process guard; production
+   * injects a durable store behind the same interface.
+   */
+  readonly replayGuard?: ReplayGuard;
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({ logger: false });
   const log = options.logger ?? new SafeLogger({ level: options.config.API_HUB_LOG_LEVEL });
+  const replayGuard = options.replayGuard ?? new InMemoryReplayGuard();
 
   app.get('/healthz', async () => ({ status: 'ok' }));
 
@@ -44,6 +51,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       });
     }
     const envelope = parsed.value;
+
+    // The signature metadata must reference the same key that resolved the
+    // secret. Otherwise a caller could present one key id in the envelope and
+    // claim another in the signature block.
+    if (envelope.signature.keyId !== envelope.keyId) {
+      log.warn('envelope.signature_key_mismatch', { requestId: envelope.requestId });
+      return reply.status(401).send({
+        schemaVersion: '1.0.0',
+        error: 'SIGNATURE_INVALID',
+        errorClass: 'AUTHENTICATION',
+        retryable: false,
+        requestId: envelope.requestId,
+      });
+    }
 
     const secret = options.resolveSecret?.(envelope.keyId) ?? null;
     if (!secret) {
@@ -77,6 +98,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         schemaVersion: '1.0.0',
         error: verification.code,
         errorClass: 'AUTHENTICATION',
+        retryable: false,
+        requestId: envelope.requestId,
+      });
+    }
+
+    // Anti-replay: a validly signed envelope may be accepted exactly once per
+    // service scope. This runs AFTER signature verification so an attacker
+    // cannot burn a legitimate caller's nonce without holding the secret.
+    if (!replayGuard.consume(envelope.serviceId, envelope.nonce)) {
+      log.warn('envelope.nonce_replayed', { requestId: envelope.requestId });
+      return reply.status(401).send({
+        schemaVersion: '1.0.0',
+        error: 'NONCE_REPLAYED',
+        errorClass: 'REPLAY',
         retryable: false,
         requestId: envelope.requestId,
       });
