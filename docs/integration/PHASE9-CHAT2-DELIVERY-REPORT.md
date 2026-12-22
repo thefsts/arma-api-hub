@@ -10,13 +10,17 @@ replacement infrastructure created; no spending introduced.**
 
 ## 1. Main SHA and PR #8 head SHA
 
-- **Main SHA:** `0d4a9405b900f6370b4506b60e165c38324fd55e`
-- **PM HOLD correction code commit (this segment):**
-  `0406361a919f6b9e4f4354a7cd80aa8d5b0b82a6` (`0406361`). This report commit
-  sits directly on top; the PR head is the report commit — see PR #8 checks for
-  the exact current head and CI.
+- **Main SHA (rebased onto):** `7b07b89f142d272c72abf4356b58b5ddc6d78e9f`
+  (PR #17 dependency security remediation). The lane was rebased onto this
+  main; `package.json` / `pnpm-lock.yaml` were reconciled to keep main's
+  `vitest 4.1.12` alongside this lane's `ajv 8.20.0` (`5ed0489`).
+- **Pre-rebase main SHA (recorded for history):** `0d4a9405b900f6370b4506b60e165c38324fd55e`
+- **PR #8 head SHA:** recorded in PR #8 checks after the final push of this
+  segment; the delivery report commit sits directly on top of the code commits.
+  See PR #8 checks for the exact current head and CI evidence.
 
-Commits added by this lane on PR #8:
+Commits added by this lane on PR #8 (pre-rebase history preserved via backup
+branch `backup/pre-rebase-a062874`):
 
 - `759d412` — preserve PR #7 design documentation within PR #8
 - `47cb114` — add compatible Core service-function transport adapter
@@ -28,10 +32,17 @@ Commits added by this lane on PR #8:
 - `0406361` — **PM HOLD corrections**: trusted configuration binding, explicit
   disposition preservation, response/receipt validation, health freshness,
   worker boundary rewrite, new fixtures and tests
-- **PM verification checkpoint follow-up (this commit):** preserve
+- `e8a5f05` — **PM verification checkpoint follow-up:** preserve
   `accepted` / `receiptStatus` on `GovernedResult` and separate the originating
-  signed service identity from the Hub-to-Core authenticated principal. Exact
-  PR head SHA and CI are recorded in PR #8 checks after push.
+  signed service identity from the Hub-to-Core authenticated principal.
+- `5ed0489` — **rebase onto main `7b07b89`**: reconcile lockfile with main's
+  dependency security remediation (`vitest 4.1.12` + `ajv 8.20.0`).
+- `63f53ce` — **Core #46 + AI Hub #10 + QUALIVANTA dev identity + Chat 4
+  fixtures + doc reconciliation** (this segment): Core invocation contract, AI
+  Hub connector contract, synthetic QUALIVANTA DEVELOPMENT identity, DUPLICATE
+  / AI Hub / compatibility fixtures, registry-preservation and compatibility
+  tests, fail-closed receipt `schemaVersion` check, stale-doc reconciliation.
+  Exact PR head SHA and CI are recorded in PR #8 checks after push.
 
 ## 2. Architecture alignment assessment
 
@@ -221,6 +232,89 @@ endpoint or authority:
 - Resend #14 remains a versioned contract coordinated with Chat 3; no duplicate
   implementation was introduced.
 
+## 3B. Core #46 + AI Hub #10 + QUALIVANTA dev identity + Chat 4 fixtures (this segment)
+
+This segment addressed the P0 delivery items without rebuilding the verified
+SDK, inventing HTTP endpoints, accessing the Core database, duplicating the
+SDK, merging, deploying, activating, or spending.
+
+### Item 1 — Compliance Core #46 (canonical development environment)
+
+- `contracts/compliance-core/core-invocation-contract.json` records the
+  reconciled Core invocation surface: **Convex service functions, not HTTP**
+  (`httpEndpointsDeclared: false`, `declaredHttpPaths: []`, 6 entrypoints).
+- The canonical development environment `dusty-kookabura-339` is recorded as
+  `reportedStatus: NEVER_DEPLOYED` with `liveInteroperabilityProven: false`.
+  The Hub development deployment `merry-mockingbird-631` (Convex 1.46.0,
+  `productionDeployed: false`) is recorded for context.
+- The approved deployment and sanctioned service-function invocation mechanism
+  remain a **receiving-side blocker** to be coordinated with the Core PM; the
+  adapter continues to fail closed (`CORE_ENDPOINT_UNCONFIRMED`). No endpoint
+  was invented.
+
+### Item 2 — Authentication, credentials, identity binding, isolation, receipts, versions
+
+The invocation contract records service authentication, credential resolution,
+tenant/environment isolation, receipt signing and version compatibility. The
+transport enforces them fail-closed, including a **new receipt
+`schemaVersion` compatibility check** in `verifySignedReceipt`
+(`RECEIPT_SCHEMA_VERSION_UNSUPPORTED`, no silent downgrade). Verification order:
+well-formedness → schemaVersion compatibility → issuer trust → key trust →
+request-id → correlation → body-hash → receipt hash → signature → status
+consistency → freshness. Originating signed identity vs Hub-to-Core principal
+binding (`approvedOriginatingIdentities`, `originatingServiceIdentityId`,
+`tenantId`) remains a typed fail-closed contract pending Core PM confirmation.
+
+### Item 3 — Preserve the 26-operation / 22-scope registry
+
+`tests/integration/registry-preservation.test.ts` (8 tests) pins the
+authoritative registry: **26 operations** (19 routable, 7 unroutable),
+**22 coreScopes**, 8 hubScopes, contractVersion `1.0.0`, `supportedApiVersions
+['v1']`, `wireToCoreVersion {'1.0.0':'v1','1.1.0':'v1'}`, 6 entrypoints, and
+the pinned Core SHA `c7ac04b2d40624bef1742f819a9f7eee43e3d12c`. It asserts exact
+set equality between registry ids and generated bindings (no unmapped operation
+activated) and that the 7 unroutable operations stay unroutable.
+
+### Item 4 — AI Hub #10
+
+`contracts/ai-hub/ai-hub-connector-contract.json` records the canonical
+connector request format (envelope schema, required/optional fields, HMAC
+signature, `httpPath: null` — no invented path), signed receipt trust
+(`verifySignedReceipt`, order incl. schemaVersion, freshness 300000/30000),
+accepted-versus-completed semantics (`RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION`;
+`ACCEPTED`/`DUPLICATE` vs `REJECTED`/`DEAD_LETTERED`), and cost-event
+references (`aiExecutionCostReferenceSchema`, direction, no monetary amount).
+All AI Hub-side values (issuer/key/rotation, service identity, operation names)
+are unknown and recorded as `receivingSideBlockers` rather than invented.
+
+### Item 5 — Scoped QUALIVANTA development testing identity
+
+`contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json`
+adds a synthetic, non-production DEVELOPMENT-only identity
+(`supportedEnvironments: ['DEVELOPMENT']`, `killSwitch` scope ENVIRONMENT /
+DEVELOPMENT, `directCoreAccess: false`, INTERNAL evidence max). Production
+reference manifests deliberately omit DEVELOPMENT and are **not** relaxed;
+`packages/governed-product-adapters/src/synthetic-identities.test.ts` (10
+tests) enforces both directions.
+
+### Item 6 — Versioned fixtures and compatibility tests for Chat 4
+
+Added to `contracts/governed-product/fixtures/v1.0.0/**` and
+`fixture-manifest.json`: `signed-receipt.duplicate.json`, the AI Hub synthetic
+receipt triple (`accepted`/`duplicate`/`rejected`) + `aihub-cost-reference.json`
+(no monetary keys), and `compatibility/` fixtures (unsupported receipt
+`schemaVersion 2.0.0`, unsupported manifest contract/api/core versions). The
+compatibility tests assert fail-closed rejection with the expected reason/error.
+
+### Item 7 — Reconcile stale transport documentation
+
+`docs/integration/WORKER-BOUNDARY-ADAPTER-CONTRACT.md` now matches the actual
+approved invoker interface (`CoreInvocationBase` with
+`originatingServiceIdentityId` / `tenantId`, `CoreInvokeRequest` /
+`CoreProbeRequest`, `CoreOriginatingBinding`, `approvedOriginatingIdentities`)
+and documents the DUPLICATE, AI Hub and compatibility fixtures. Contract
+mappings and the AI Hub reconciliation doc were updated to match.
+
 ## 4. Implemented contract mappings
 
 See `docs/integration/PHASE9-CHAT2-CONTRACT-MAPPINGS.md` for full detail.
@@ -256,7 +350,25 @@ verification (Hub key material against a Core receipt) is rejected by test.
 
 ## 5. Files changed
 
-### PM verification checkpoint follow-up (this commit)
+### Core #46 + AI Hub #10 + QUALIVANTA dev identity + Chat 4 fixtures (`63f53ce`)
+
+- `contracts/compliance-core/core-invocation-contract.json` (new)
+- `contracts/ai-hub/ai-hub-connector-contract.json` (new)
+- `contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json` (new)
+- `contracts/governed-product/synthetic-identities/README.md` (new)
+- `contracts/governed-product/fixtures/v1.0.0/{signed-receipt.duplicate.json, aihub-receipt.accepted.json, aihub-receipt.duplicate.json, aihub-receipt.rejected.json, aihub-cost-reference.json}` (new)
+- `contracts/governed-product/fixtures/v1.0.0/compatibility/{unsupported-receipt-schema-version.json, unsupported-manifest-contract-version.json, unsupported-manifest-api-version.json, unsupported-manifest-core-version.json}` (new)
+- `contracts/governed-product/fixtures/v1.0.0/fixture-manifest.json` (AI Hub + compatibility blocks)
+- `packages/compliance-core-client/src/core-transport.ts` — fail-closed receipt `schemaVersion` check
+- `packages/governed-product-adapters/src/synthetic-identities.test.ts` (new, 10 tests)
+- `tests/integration/registry-preservation.test.ts` (new, 8 tests)
+- `tests/integration/governed-product-fixtures.test.ts` (14 tests)
+- `docs/integration/WORKER-BOUNDARY-ADAPTER-CONTRACT.md` (reconciled invoker interface + fixtures)
+- `docs/integration/PHASE9-CHAT2-CONTRACT-MAPPINGS.md`
+- `docs/integration/AI-HUB-RECONCILIATION.md`
+- `docs/integration/PHASE9-CHAT2-DELIVERY-REPORT.md` (this file)
+
+### PM verification checkpoint follow-up (`e8a5f05`)
 
 - `packages/governed-product-client/src/transport.ts` — `HubReceiptStatus`
 - `packages/governed-product-client/src/errors.ts` — optional `accepted` /
@@ -298,23 +410,29 @@ No change to `apps/worker/**`, operational monitoring, Chat 4 certification, or
 ## 6. Test results and exact-head CI
 
 - **Full `pnpm validate` passes (EXIT=0):** format:check, lint, typecheck,
-  convex:guardrails, test, build (19 tasks), secret:scan (clean, 331 tracked
+  convex:guardrails, test, build (19 tasks), secret:scan (clean, 349 tracked
   files), deps:check (19 packages clean).
-- **Tests:** **402 passed / 402**, **28 files** (after the PM follow-up).
+- **Tests:** **427 passed / 427**, **30 files** (this segment; was 402 / 28).
   - `compliance-core-transport-adapter.test.ts`: 59 tests (positive + hostile +
     PM #1/#2/#3 blocks + 5 originating-identity binding tests).
   - `http-transport.test.ts`: 37 tests.
-  - `governed-product-client-dispositions.test.ts`: 11 tests (7 + 4 acceptance
-    state tests).
-  - `governed-product-fixtures.test.ts`: 7 tests.
+  - `governed-product-client-dispositions.test.ts`: 11 tests.
+  - `governed-product-fixtures.test.ts`: 14 tests (+7: DUPLICATE receipt, AI Hub
+    triple, cross-key rejection, cost-reference no-monetary-keys, compatibility
+    fixtures fail-closed).
+  - `registry-preservation.test.ts`: 8 tests (new — 26 ops / 22 scopes / 19
+    routable / 7 unroutable / pinned Core SHA / no unmapped activation).
+  - `synthetic-identities.test.ts`: 10 tests (new — QUALIVANTA dev identity +
+    production manifests keep omitting DEVELOPMENT).
 - **Hostile coverage:** cross-tenant, cross-environment, cross-version, invalid
   signature, untrusted issuer/key, request-binding / correlation / body-hash
   mismatch, malformed 2xx, body-read failure, redirect, timeout → AMBIGUOUS,
   accepted-then-timeout/reset/5xx quarantine (single dispatch, no duplicate
   charge), nonce replay, scope escalation, stale/future/missing health
-  timestamps, unknown status, unknown error code, HELD preservation.
+  timestamps, unknown status, unknown error code, HELD preservation, unsupported
+  receipt schemaVersion, unsupported manifest versions.
 - **Exact-head CI:** verified on the pushed head after this report commit (see
-  PR #8 checks). The prior `1bf2c57` head was green; this head is re-verified
+  PR #8 checks). The prior `5ed0489` head was green; this head is re-verified
   after push.
 
 ## 7. Handoff interfaces
@@ -344,22 +462,30 @@ No change to `apps/worker/**`, operational monitoring, Chat 4 certification, or
 
 ## 8. Remaining cross-system dependencies / blockers
 
-- **Compliance Core (`FSTS-COMPLIANCE-CORE` issue #46 — inaccessible):** live
-  invocation contract confirmation for the Convex service functions
-  (owner-confirmed endpoint contract or sanctioned invoker binding), service
-  authentication mechanism, credential-reference resolution contract, version
-  confirmation, and scope/operation registry reconciliation. **Also pending:**
-  confirmation of the originating signed service identity vs Hub-to-Core
-  authenticated principal binding (the `originatingServiceIdentityId` /
-  `tenantId` audit fields and `approvedOriginatingIdentities` config) —
-  implemented as a typed, fail-closed contract only. Until confirmed the adapter
-  **fails closed** (`CORE_ENDPOINT_UNCONFIRMED` /
-  `createUnconfirmedCoreTransport`).
-- **AI Hub (`fsts-ai-hub` issue #10 — inaccessible):** `/v1/operations`
-  connector shape, service identity, **canonical receipt issuer / key / rotation
-  procedure**, and connector agreement. See
-  `docs/integration/AI-HUB-RECONCILIATION.md`. No competing connector
-  introduced.
+### Receiving-side blockers (recorded in the contract artifacts)
+
+**Compliance Core #46** (`contracts/compliance-core/core-invocation-contract.json`
+`receivingSideBlockers`):
+
+- `CORE-46-DEPLOYMENT` — canonical development environment
+  `dusty-kookabura-339` reports **Never deployed**; approved existing deployment
+  and sanctioned service-function invocation mechanism to be coordinated with
+  the Core PM.
+- `CORE-46-AUTH-CONFIRM` — live Core-side service authentication mechanism and
+  originating-identity/tenant audit-field acceptance.
+- `CORE-46-CREDENTIAL-RESOLUTION` — credential-reference resolution contract.
+- `CORE-46-RECEIPT-KEY` — canonical Core receipt issuer/key/rotation procedure.
+
+**AI Hub #10** (`contracts/ai-hub/ai-hub-connector-contract.json`
+`receivingSideBlockers`):
+
+- `AIHUB-10-CONNECTOR-CONTRACT` — `/v1/operations` connector shape agreement.
+- `AIHUB-10-ISSUER-KEY-ROTATION` — canonical receipt issuer / key / rotation.
+- `AIHUB-10-SERVICE-IDENTITY` — service identity confirmation.
+- `AIHUB-10-OPERATION-NAMES` — declared operation names.
+
+### Other cross-system dependencies
+
 - **Resend #14 (versioned contract, coordinate with Chat 3):** remains a
   versioned contract coordinated with Chat 3; no duplicate implementation was
   introduced in this lane.
@@ -373,10 +499,13 @@ No change to `apps/worker/**`, operational monitoring, Chat 4 certification, or
 - **Access constraint:** only `thefsts/arma-api-hub` is accessible; no cross-repo
   code was modified.
 
+Until the Core-side blockers clear, the adapter **fails closed**
+(`CORE_ENDPOINT_UNCONFIRMED` / `createUnconfirmedCoreTransport`).
+
 ## 9. Merge readiness
 
-**Not merge-ready.** Blocked on the Core-side endpoint contract confirmation
-(#46), AI Hub confirmation (#10), AI Hub `/v1/operations` vs
-`/v1/service-requests` PM reconciliation, and QA independent verification. PR #8
-remains open; this lane did **not** merge to `main`, did **not** deploy to
-production, and did **not** activate any product.
+**Not merge-ready.** Blocked on the Core-side deployment/endpoint/auth/credential/
+receipt-key confirmations (#46), AI Hub confirmations (#10), AI Hub
+`/v1/operations` vs `/v1/service-requests` PM reconciliation, and QA independent
+verification. PR #8 remains open; this lane did **not** merge to `main`, did
+**not** deploy to production, and did **not** activate any product.
