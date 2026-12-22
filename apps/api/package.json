@@ -18,12 +18,11 @@
     "start": "node dist/server.js"
   },
   "dependencies": {
-    "@arma/compliance-core-client": "workspace:*",
     "@arma/config": "workspace:*",
     "@arma/contracts": "workspace:*",
     "@arma/crypto": "workspace:*",
     "@arma/observability": "workspace:*",
     "@arma/policy": "workspace:*",
-    "fastify": "5.12.6"
+    "fastify": "5.12.10"
   }
 }
