@@ -181,7 +181,8 @@ than duplicated. QUALIVANTA is not modified.
 ## How to reproduce
 
 ```bash
-export PATH=/workspace/node24/bin:$PATH
+# Node 24 must be on PATH (sandbox: export PATH=/workspace/.node24/bin:$PATH)
+node --version                              # must be 24.x
 pnpm install --frozen-lockfile
 npx vitest run tests/certification         # 4 files, 161 tests (124 certification + 37 harness)
 npx vitest run                             # full suite: 38 files passed, 1 skipped (live), 592 passed

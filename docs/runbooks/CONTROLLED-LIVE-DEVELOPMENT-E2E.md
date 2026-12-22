@@ -81,7 +81,7 @@ can run. They are owned by the Core team and are not provisioned by this plan.
 
 | Dependency | What it is | Supplied by |
 | --- | --- | --- |
-| Core DEVELOPMENT endpoint | Base URL of the Core governed boundary (`/v1/governed` and `/health`) | Core owner, out-of-band |
+| Core DEVELOPMENT endpoint | Base URL of the Core governed boundary. The **invocation path is never assumed**: the Core owner must confirm the surface, the invoke path, and the health/readiness paths, and the Hub loads them from a confirmed contract. `/v1/governed` is **not** a default. | Core owner, out-of-band |
 | Core service identity | The service identity the Hub presents to the Core | Core owner, out-of-band |
 | Core credential reference | The key reference the Core accepts for that service identity | Core owner, out-of-band |
 | Core credential material | The signing secret for the DEVELOPMENT credential | Owner, into the secret store only |
@@ -124,6 +124,51 @@ into the environment or secret store.
 | `API_HUB_DEV_CREDENTIAL_SECRET` | Signing secret for the DEVELOPMENT credential | **yes** |
 | `API_HUB_DEV_REQUEST_TIMEOUT_MS` | Per-request timeout for boundary HTTP calls (default `5000`) | no |
 
+### Core invocation contract (fail-closed)
+
+The worker no longer POSTs to an assumed `${coreEndpoint}/v1/governed` path. The
+Core invocation contract is **trusted configuration**, never a caller assertion
+and never a default. Until the Core owner confirms the surface and the exact
+paths, the worker fails closed: an unconfirmed contract yields
+`CORE_ENDPOINT_UNCONFIRMED` with disposition `HELD` — the job is preserved, no
+request is sent, and no retry budget is consumed. There is no production
+fallback.
+
+| Variable | Purpose | Secret |
+| --- | --- | --- |
+| `API_HUB_DEV_CORE_CONTRACT_CONFIRMED` | Explicit `true` only after the Core owner confirms the invocation contract. Anything else stays unconfirmed and fails closed (`HELD`). | no |
+| `API_HUB_DEV_CORE_SURFACE` | Confirmed Core surface (`HTTP_GATEWAY` requires explicit paths; no path is defaulted). | no |
+| `API_HUB_DEV_CORE_ENVIRONMENT` | Confirmed Core environment (defaults to `API_HUB_ENV` upper-cased). | no |
+| `API_HUB_DEV_CORE_CONTRACT_VERSION` | Confirmed contract version (default `1.0.0`). | no |
+| `API_HUB_DEV_CORE_API_VERSION` | Confirmed API version (default `v1`). | no |
+| `API_HUB_DEV_CORE_INVOKE_PATH` | Confirmed invoke path. **No default** — required for an HTTP gateway surface. | no |
+| `API_HUB_DEV_CORE_HEALTH_PATH` | Confirmed health path. No default. | no |
+| `API_HUB_DEV_CORE_READINESS_PATH` | Confirmed readiness path. No default. | no |
+| `API_HUB_DEV_CORE_CONTRACT_DIR` | Optional directory holding the confirmed contract documents. | no |
+| `API_HUB_DEV_CORE_RECEIPT_ISSUER` | Expected issuer of the Core's signed receipt. | no |
+| `API_HUB_DEV_CORE_RECEIPT_SECRET` | Shared secret used to verify the Core's signed receipt. | **yes** |
+| `API_HUB_DEV_CORE_RECEIPT_KEY_ID` | Expected key id of the Core's receipt signature. | no |
+| `API_HUB_DEV_ORIGINATING_IDENTITIES` | JSON map of approved originating identities (never a caller assertion). | no |
+
+### API server (ingress) configuration
+
+The service-facing API (`apps/api`, started with `node apps/api/dist/server.js`)
+composes its real boundaries from explicit configuration. Without a configured
+receipt signer it fails closed with **503 `RECEIPT_SIGNING_NOT_CONFIGURED`**
+before enqueueing anything.
+
+| Variable | Purpose | Secret |
+| --- | --- | --- |
+| `API_HUB_API_PORT` | Listen port (the server binds `0.0.0.0`). | no |
+| `API_HUB_RECEIPT_ISSUER` | Issuer written into the signed acceptance receipt (default `arma-api-hub`). | no |
+| `API_HUB_RECEIPT_KEY_ID` | Key id written into the signed acceptance receipt (default `hub-acceptance-v1`). | no |
+| `API_HUB_RECEIPT_SECRET` | HMAC secret that signs the acceptance receipt. Required — absent means fail closed 503. | **yes** |
+| `API_HUB_INGRESS_IDENTITY_SECRETS` | JSON map of approved ingress identities to their shared secrets. Absent means 401 `CREDENTIAL_UNKNOWN`. | **yes** |
+| `API_HUB_DEV_OPERATIONS_URL` | Base URL of the durable operational sink (`/operations/events`). | no |
+| `API_HUB_DEV_OPERATIONS_AUTH_TOKEN` | Bearer token for the operational sink. | **yes** |
+| `API_HUB_DEV_RECEIPTS_URL` | Optional base URL of the receipts boundary (`/receipts/record`). | no |
+| `API_HUB_DEV_RECEIPTS_AUTH_TOKEN` | Bearer token for the receipts boundary. | **yes** |
+
 ### Convex (server) configuration
 
 The Hub Convex development deployment must be configured with the server-side
@@ -137,14 +182,29 @@ variables on `merry-mockingbird-631`, never committed:
 | `ARMA_QUEUE_ACTOR` | Audit actor recorded for queue transitions (default `service:api-hub-worker`) | no |
 | `ARMA_ENVIRONMENT` | Must be `DEVELOPMENT`; the routing gate rejects mismatched requests | no |
 | `ARMA_ROUTING_GATE_SERVICE_ID` | Service identity the routing gate delegates as (must have a durable `SERVICE` authorization binding) | no |
+| `ARMA_OPERATIONS_AUTH_TOKEN` | Bearer token accepted by `/operations/events` and `/operations/events/list` (least-privilege; distinct from the queue token) | **yes** |
+| `ARMA_OPERATIONS_ACTOR` | Audit actor recorded for service operational events (default `service:api-hub-api`) | no |
+| `ARMA_RECEIPTS_AUTH_TOKEN` | Bearer token accepted by `/receipts/record` and `/receipts/metadata-validate` | **yes** |
 
-The three secret variables (`API_HUB_DEV_QUEUE_AUTH_TOKEN`,
-`API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN`, and `API_HUB_DEV_CREDENTIAL_SECRET`) plus
-their server-side counterparts (`ARMA_QUEUE_AUTH_TOKEN`,
-`ARMA_ROUTING_GATE_AUTH_TOKEN`) must be provisioned into the runtime secret
-store by the owner. They must never be committed, logged, or pasted into chat.
-The client token and its server counterpart must be set to the same value; the
-queue token and the routing-gate token must be **different** values.
+The exact Convex HTTP routes the runtime uses (all bearer-authenticated) are:
+`POST /queue/jobs`, `/queue/reserve`, `/queue/reschedule`, `/queue/ack`,
+`/queue/dead-letter`, `/queue/hold`, `/queue/reconcile`, `/queue/release`,
+`/queue/size`, `POST /internal/routing-gate/route`, `POST /receipts/record`,
+`POST /receipts/metadata-validate`, `POST /operations/events`,
+`POST /operations/events/list`, `POST /v1/webhooks/resend`, and
+`POST /v1/webhooks/resend/ownership`.
+
+The secret variables (`API_HUB_DEV_QUEUE_AUTH_TOKEN`,
+`API_HUB_DEV_ROUTING_GATE_AUTH_TOKEN`, `API_HUB_DEV_CREDENTIAL_SECRET`,
+`API_HUB_RECEIPT_SECRET`, `API_HUB_INGRESS_IDENTITY_SECRETS`,
+`API_HUB_DEV_OPERATIONS_AUTH_TOKEN`, `API_HUB_DEV_RECEIPTS_AUTH_TOKEN`,
+`API_HUB_DEV_CORE_RECEIPT_SECRET`) plus their server-side counterparts
+(`ARMA_QUEUE_AUTH_TOKEN`, `ARMA_ROUTING_GATE_AUTH_TOKEN`,
+`ARMA_OPERATIONS_AUTH_TOKEN`, `ARMA_RECEIPTS_AUTH_TOKEN`) must be provisioned
+into the runtime secret store by the owner. They must never be committed,
+logged, or pasted into chat. Each client token and its server counterpart must
+be set to the same value; the queue, routing-gate, operations, and receipts
+tokens must be **different** values (least-privilege separation).
 
 ## Required credential provisioning
 
@@ -217,9 +277,15 @@ activation is in scope. Record the start time and the exact commit under test.
 **Step 2 — Provision configuration out-of-band.** The owner places the secret
 values and the endpoint URLs into the runtime environment or secret store.
 Confirm every required variable name from the tables above is present, that the
-queue token and routing-gate token are distinct, and that `ARMA_ENVIRONMENT` and
-`API_HUB_DEV_QUEUE_ENVIRONMENT` are `DEVELOPMENT`. Do not enable the boundary
-yet.
+queue, routing-gate, operations, and receipts tokens are distinct, and that
+`ARMA_ENVIRONMENT` and `API_HUB_DEV_QUEUE_ENVIRONMENT` are `DEVELOPMENT`.
+
+Confirm the **Core invocation contract** is explicitly confirmed by the Core
+owner: `API_HUB_DEV_CORE_CONTRACT_CONFIRMED=true`, `API_HUB_DEV_CORE_SURFACE`
+set, and the invoke/health/readiness paths supplied. If the contract is not
+confirmed, leave `API_HUB_DEV_CORE_CONTRACT_CONFIRMED` unset: the worker will
+fail closed (`CORE_ENDPOINT_UNCONFIRMED`, disposition `HELD`) and send nothing.
+That is the correct behavior, not a defect. Do not enable the boundary yet.
 
 **Step 3 — Seed synthetic control-plane records.** In the Hub Convex
 development deployment, register the synthetic vendor and connector

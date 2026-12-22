@@ -180,8 +180,7 @@ owner's authorization:
 4. Set `API_HUB_ENV=development` and `API_HUB_LIVE_E2E_AUTHORIZED=true`, then run:
 
    ```bash
-   export PATH=/workspace/node24/bin:$PATH
-   cd /workspace/repo
+   # Node 24 must be on PATH (sandbox: export PATH=/workspace/.node24/bin:$PATH)
    npx vitest run tests/certification/live-development-e2e.test.ts
    ```
 

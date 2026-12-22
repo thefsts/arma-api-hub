@@ -6,7 +6,7 @@
 //
 // To execute (only after PM confirmation of deployment and owner authorization):
 //
-//   export PATH=/workspace/node24/bin:$PATH
+//   # Node 24 must be on PATH (sandbox: export PATH=/workspace/.node24/bin:$PATH)
 //   pnpm build                       # build apps/worker/dist/main.js
 //   # operator supplies the DEVELOPMENT configuration out-of-band (see
 //   # docs/qa/LIVE-DEVELOPMENT-E2E-HARNESS.md), then:

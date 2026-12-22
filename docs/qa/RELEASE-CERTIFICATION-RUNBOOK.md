@@ -33,8 +33,8 @@ Never quote a count, SHA, or CI result from a previous run without re-verifying
 it. Capture the baseline before running anything else:
 
 ```bash
-export PATH=/workspace/node24/bin:$PATH
-cd /workspace/repo
+# Node 24 must be on PATH (sandbox: export PATH=/workspace/.node24/bin:$PATH)
+node --version                                  # must be 24.x
 git fetch origin --prune
 git rev-parse origin/main                       # record main HEAD
 git log --oneline -5 origin/main
