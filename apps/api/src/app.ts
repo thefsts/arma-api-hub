@@ -25,10 +25,12 @@ import {
 } from '@arma/contracts';
 import {
   MAX_CLOCK_SKEW_MS,
+  NONCE_VALIDITY_WINDOW_MS,
   sha256Hex,
   timingSafeEqualHex,
   verifyCanonicalRequestSignature,
 } from '@arma/crypto';
+import { InMemoryNonceRepository, type NonceRepository } from '@arma/database';
 import {
   SafeLogger,
   computeOperationalMetrics,
@@ -165,6 +167,13 @@ export interface BuildAppOptions {
    * \u2014 the Hub never accepts work it cannot cryptographically acknowledge.
    */
   readonly resolveAcceptanceReceiptSigner?: () => AcceptanceReceiptSigner | null;
+  /**
+   * DEF-008: nonce replay registry for `/v1/validate`. Defaults to a bounded
+   * in-process registry; production injects a durable store. The governed
+   * `/v1/dispatch` path keeps its durable routing-gate replay protection and
+   * idempotent duplicate handling and does not use this registry.
+   */
+  readonly nonceRepository?: NonceRepository;
 }
 
 const DEFAULT_FRESHNESS_WINDOW_MS = 60_000;
@@ -192,6 +201,8 @@ function toGovernedFailureCode(rawCode: string): FailureCode {
     case 'SIGNATURE_NONCE_INVALID':
     case 'SIGNATURE_BODY_HASH_INVALID':
     case 'SIGNATURE_SIGNATURE_MISMATCH':
+    case 'SIGNATURE_INVALID':
+    case 'NONCE_REPLAYED':
       return 'AUTHENTICATION_FAILED';
     case 'ENVELOPE_INVALID':
       return 'VALIDATION_FAILED';
@@ -230,6 +241,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({ logger: false });
   const log = options.logger ?? new SafeLogger({ level: options.config.API_HUB_LOG_LEVEL });
   const now = options.telemetry?.now ?? Date.now;
+  const nonceRepository = options.nonceRepository ?? new InMemoryNonceRepository(now);
   const environment = toGovernedEnvironment(options.config.API_HUB_ENV);
   const productId = options.telemetry?.productId ?? 'arma-api-hub';
   const hubRoutingIdentity =
@@ -465,6 +477,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       });
     };
 
+    // DEF-008: the signature metadata must reference the same key the envelope
+    // is verified against; a mismatch is a forged/malformed envelope.
+    if (envelope.signature.keyId !== envelope.keyId) {
+      log.warn('envelope.signature_key_mismatch', { requestId: envelope.requestId });
+      return fail(401, 'SIGNATURE_INVALID', 'AUTHENTICATION', false);
+    }
+
     const secret = options.resolveSecret?.(envelope.keyId) ?? null;
     if (!secret) {
       log.warn('envelope.unknown_key', { keyId: envelope.keyId, requestId: envelope.requestId });
@@ -488,6 +507,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         errorCode: verification.code,
       });
       return fail(401, verification.code, 'AUTHENTICATION', false);
+    }
+
+    // DEF-008: authenticated nonce consumption. A validly signed envelope may
+    // be accepted at most once per replay window. The nonce is consumed only
+    // AFTER the signature is proven, so a forged request cannot burn a
+    // legitimate caller's nonce.
+    const freshNonce = await nonceRepository.consume(
+      envelope.serviceId,
+      envelope.nonce,
+      NONCE_VALIDITY_WINDOW_MS,
+    );
+    if (!freshNonce) {
+      log.warn('envelope.nonce_replayed', { requestId: envelope.requestId });
+      return fail(401, 'NONCE_REPLAYED', 'REPLAY', false);
     }
 
     log.info('envelope.accepted', {

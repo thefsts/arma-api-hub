@@ -122,13 +122,15 @@ export function evaluatePolicy(registry: PolicyRegistry, request: PolicyRequest)
     };
   }
 
-  // Tenant isolation: a tenant-scoped request must carry a tenant, and the
-  // tenant must fall within the service's declared authorized scope when the
-  // service is tenant-scoped. Unknown/absent scope fails closed only where the
-  // service declares one.
+  // Tenant isolation (DEF-003): a tenant-scoped service MUST carry a tenant,
+  // and the tenant must fall within the service's declared authorized scope.
+  // A REGULATED service must also always carry a tenant, even when it declares
+  // no explicit authorized-tenant list. Absence of a tenant is enforced here,
+  // not only inside the `if (request.tenant)` branch.
+  const authorizedTenants = record.authorizedTenantIds;
+  const tenantScoped = authorizedTenants !== undefined && authorizedTenants.length > 0;
   if (request.tenant) {
-    const authorized = record.authorizedTenantIds;
-    if (authorized && authorized.length > 0 && !authorized.includes(request.tenant.tenantId)) {
+    if (tenantScoped && !authorizedTenants.includes(request.tenant.tenantId)) {
       return {
         ok: false,
         code: 'TENANT_MISMATCH',
@@ -138,6 +140,8 @@ export function evaluatePolicy(registry: PolicyRegistry, request: PolicyRequest)
     if (record.classification === 'REGULATED' && !request.tenant.tenantId) {
       return { ok: false, code: 'TENANT_REQUIRED' };
     }
+  } else if (tenantScoped || record.classification === 'REGULATED') {
+    return { ok: false, code: 'TENANT_REQUIRED' };
   }
 
   // Destination allow-list: outbound requests must target an approved connection.

@@ -68,6 +68,31 @@ export class InMemoryQueue<T = unknown> implements Queue<T> {
   private readonly quarantined: { job: Job<T>; reason: string }[] = [];
 
   async enqueue(job: Job<T>): Promise<void> {
+    // DEF-005: enqueue is idempotent on job identity. A duplicate enqueue of a
+    // job that is already ready or in flight must not create a second copy that
+    // could be executed twice. A strictly-greater attempt on the same identity
+    // is the retry transition (the fallback used by queues without a dedicated
+    // `reschedule`), not a duplicate: it replaces the reserved/ready copy.
+    const inFlight = this.inFlight.get(job.jobId);
+    if (inFlight !== undefined) {
+      if (job.attempt > inFlight.attempt) {
+        this.inFlight.delete(job.jobId);
+        this.pushReady(job);
+      }
+      return;
+    }
+    const existing = this.ready.find((candidate) => candidate.jobId === job.jobId);
+    if (existing !== undefined) {
+      if (job.attempt > existing.attempt) {
+        this.ready.splice(this.ready.indexOf(existing), 1);
+        this.pushReady(job);
+      }
+      return;
+    }
+    this.pushReady(job);
+  }
+
+  private pushReady(job: Job<T>): void {
     this.ready.push(job);
     this.ready.sort((a, b) => a.availableAt - b.availableAt);
   }
@@ -121,6 +146,11 @@ export class InMemoryQueue<T = unknown> implements Queue<T> {
 
   async size(): Promise<number> {
     return this.ready.length;
+  }
+
+  /** Number of reserved jobs currently in flight (not yet acked/held/dead). */
+  inFlightCount(): number {
+    return this.inFlight.size;
   }
 
   deadLetterCount(): number {

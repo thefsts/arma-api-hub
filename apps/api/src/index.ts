@@ -1,4 +1,5 @@
 export { buildApp } from './app.js';
+export { createShutdownHandler, type Closable } from './lifecycle.js';
 export type {
   AcceptanceReceiptSigner,
   BuildAppOptions,

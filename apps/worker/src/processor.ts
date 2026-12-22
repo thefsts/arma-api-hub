@@ -48,7 +48,16 @@ export async function processJob<T>(
   handler: JobHandler<T>,
   now: number,
 ): Promise<ProcessResult> {
-  const outcome = await handler(job);
+  // DEF-004: a handler that throws may already have performed a side effect.
+  // Never let the exception escape (which would lose the reservation and the
+  // job) and never blindly retry it. Classify it as AMBIGUOUS so it is
+  // quarantined for reconciliation instead of being silently dropped.
+  let outcome: JobOutcome;
+  try {
+    outcome = await handler(job);
+  } catch {
+    outcome = { ok: false, failureClass: 'AMBIGUOUS', reason: 'HANDLER_THREW' };
+  }
 
   if (outcome.ok) {
     await queue.ack(job.jobId);

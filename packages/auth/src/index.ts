@@ -48,7 +48,17 @@ export type CredentialCheck =
   | { ok: true; record: CredentialRecord }
   | { ok: false; code: 'CREDENTIAL_UNKNOWN' | 'CREDENTIAL_REVOKED' | 'CREDENTIAL_EXPIRED' };
 
-/** Check whether a credential may currently be used to verify a request. */
+/**
+ * Check whether a credential may currently be used to verify a request.
+ *
+ * Fails closed on every non-usable state (DEF-001):
+ *   * unknown key id            -> CREDENTIAL_UNKNOWN
+ *   * REVOKED                   -> CREDENTIAL_REVOKED
+ *   * EXPIRED state             -> CREDENTIAL_EXPIRED
+ *   * expiresAt reached         -> CREDENTIAL_EXPIRED
+ *   * ROTATING past its overlap -> CREDENTIAL_EXPIRED (the old key is retired
+ *                                  when the overlap window closes)
+ */
 export function checkCredential(
   store: CredentialStore,
   keyId: string,
@@ -57,7 +67,15 @@ export function checkCredential(
   const record = store.get(keyId);
   if (!record) return { ok: false, code: 'CREDENTIAL_UNKNOWN' };
   if (record.state === 'REVOKED') return { ok: false, code: 'CREDENTIAL_REVOKED' };
+  if (record.state === 'EXPIRED') return { ok: false, code: 'CREDENTIAL_EXPIRED' };
   if (record.expiresAt !== undefined && now >= record.expiresAt) {
+    return { ok: false, code: 'CREDENTIAL_EXPIRED' };
+  }
+  if (
+    record.state === 'ROTATING' &&
+    record.overlapUntil !== undefined &&
+    now >= record.overlapUntil
+  ) {
     return { ok: false, code: 'CREDENTIAL_EXPIRED' };
   }
   return { ok: true, record };

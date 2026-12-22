@@ -22,6 +22,7 @@
     "@arma/config": "workspace:*",
     "@arma/contracts": "workspace:*",
     "@arma/crypto": "workspace:*",
+    "@arma/database": "workspace:*",
     "@arma/observability": "workspace:*",
     "@arma/policy": "workspace:*",
     "fastify": "5.12.10"

@@ -78,9 +78,11 @@ export interface NonceRepository {
 export class InMemoryNonceRepository implements NonceRepository {
   private readonly seen = new Map<string, number>();
   private readonly now: () => number;
+  private readonly maxEntries: number;
 
-  constructor(now: () => number = Date.now) {
+  constructor(now: () => number = Date.now, maxEntries = 100_000) {
     this.now = now;
+    this.maxEntries = maxEntries;
   }
 
   async consume(scope: string, nonce: string, windowMs: number): Promise<boolean> {
@@ -90,8 +92,20 @@ export class InMemoryNonceRepository implements NonceRepository {
     }
     const key = `${scope}:${nonce}`;
     if (this.seen.has(key)) return false;
+    // DEF-009: bound retained entries so a flood of unique nonces inside the
+    // validity window cannot grow this map without limit. Evict expired first
+    // (above), then the oldest retained entries.
+    while (this.seen.size >= this.maxEntries) {
+      const oldest = this.seen.keys().next();
+      if (oldest.done === true) break;
+      this.seen.delete(oldest.value);
+    }
     this.seen.set(key, t + windowMs);
     return true;
+  }
+
+  size(): number {
+    return this.seen.size;
   }
 }
 
@@ -101,7 +115,19 @@ export class InMemoryNonceRepository implements NonceRepository {
  * hash), and a conflict (same key, different request hash).
  */
 export class InMemoryIdempotencyRepository implements IdempotencyRepository {
-  private readonly records = new Map<string, { requestHash: string; outcomeRef: string }>();
+  private readonly records = new Map<
+    string,
+    { requestHash: string; outcomeRef: string; expiresAt: number }
+  >();
+  private readonly now: () => number;
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+
+  constructor(options: { now?: () => number; ttlMs?: number; maxEntries?: number } = {}) {
+    this.now = options.now ?? Date.now;
+    this.ttlMs = options.ttlMs ?? 24 * 60 * 60 * 1000;
+    this.maxEntries = options.maxEntries ?? 100_000;
+  }
 
   async resolve(
     scope: string,
@@ -110,10 +136,33 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
   ): Promise<'FRESH' | 'DUPLICATE' | 'CONFLICT'> {
     const existing = this.records.get(`${scope}:${key}`);
     if (!existing) return 'FRESH';
+    // DEF-009: expired idempotency records no longer block a fresh attempt;
+    // otherwise the registry would retain keys forever.
+    if (existing.expiresAt <= this.now()) {
+      this.records.delete(`${scope}:${key}`);
+      return 'FRESH';
+    }
     return existing.requestHash === requestHash ? 'DUPLICATE' : 'CONFLICT';
   }
 
   async record(scope: string, key: string, requestHash: string, outcomeRef: string): Promise<void> {
-    this.records.set(`${scope}:${key}`, { requestHash, outcomeRef });
+    const t = this.now();
+    // DEF-009: evict expired entries, then the oldest insertions, so the
+    // registry is bounded under sustained unique-key traffic.
+    if (this.records.size >= this.maxEntries) {
+      for (const [recordKey, record] of this.records) {
+        if (record.expiresAt <= t) this.records.delete(recordKey);
+      }
+      while (this.records.size >= this.maxEntries) {
+        const oldest = this.records.keys().next();
+        if (oldest.done === true) break;
+        this.records.delete(oldest.value);
+      }
+    }
+    this.records.set(`${scope}:${key}`, { requestHash, outcomeRef, expiresAt: t + this.ttlMs });
+  }
+
+  size(): number {
+    return this.records.size;
   }
 }

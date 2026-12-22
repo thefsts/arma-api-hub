@@ -49,6 +49,9 @@ export const SAFE_METADATA_KEYS = new Set([
   'keyId',
   'algorithm',
   'killSwitchEngaged',
+  // DEF-011: startup/health diagnostics the worker and API legitimately log.
+  'environment',
+  'outboundDeliveryDisabled',
 ]);
 
 /** Keys that must NEVER appear in metadata (defense in depth). */

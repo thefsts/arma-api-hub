@@ -14,6 +14,7 @@ import { loadConfig } from '@arma/config';
 import { SafeLogger } from '@arma/observability';
 import { loadGovernedBoundary, loadGovernedQueue } from './boundary.js';
 import { createGovernedWorker } from './composition.js';
+import { createWorkerLoop } from './loop.js';
 import { InMemoryQueue, type Queue } from './queue.js';
 import type { GovernedDispatchJobPayload } from './governedDispatch.js';
 
@@ -64,16 +65,26 @@ async function main(): Promise<void> {
     await worker.runOnce(now);
   };
 
-  const timer = setInterval(() => {
-    void tick();
-  }, config.API_HUB_WORKER_POLL_INTERVAL_MS);
+  const loop = createWorkerLoop({
+    intervalMs: config.API_HUB_WORKER_POLL_INTERVAL_MS,
+    tick,
+    onTickError: (error: unknown) => {
+      log.warn('worker.tick_failed', {
+        errorClass: 'INTERNAL',
+        errorCode: error instanceof Error ? error.message : 'UNKNOWN_TICK_ERROR',
+      });
+    },
+    onStop: () => {
+      log.info('worker.stopped', {});
+    },
+  });
 
   const shutdown = (): void => {
-    clearInterval(timer);
-    log.info('worker.stopped', {});
+    void loop.stop();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  loop.start();
 }
 
 main().catch((error: unknown) => {
