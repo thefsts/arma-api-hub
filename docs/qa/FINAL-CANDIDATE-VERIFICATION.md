@@ -2,7 +2,7 @@
 
 **Tested SHA:** `b0920cb8c7ea5576a843d48f56611b82cdff13ef`
 **Integration target:** PR #10 (`refs/pull/10/head` = the same SHA)
-**Existing QA lane:** PR #12 (`phase8/qa-certification`; base `907e4e69`, recovery commits `80120c9` + `138f543`, head `138f5437`)
+**Existing QA lane:** PR #12 (`phase8/qa-certification`; base `907e4e69`, recovery commits `80120c9`, `138f543`, `6d68304`, head `6d68304f`)
 **PM-verified main:** `7b07b89f142d272c72abf4356b58b5ddc6d78e9f`
 **Verdict:** **NO-GO for enterprise integration / release certification.**
 The convergence candidate is materially improved (main dependency remediation
@@ -24,8 +24,8 @@ No GOLD or enterprise integration certification is claimed.
 | `phase9/final-api-hub-convergence` | `b0920cb8c7ea5576a843d48f56611b82cdff13ef` |
 | `main` | `7b07b89f142d272c72abf4356b58b5ddc6d78e9f` |
 | QA lane `phase8/qa-certification` (base) | `907e4e69f8c15c8bd5afe80551aa7f6a4261c988` |
-| QA lane recovery commits | `80120c928d2b43413813665cc8360a9fd52f7bd8`, `138f5437507d471b2bc10d21d133f039dd968837` (head) |
-| Exact-head CI on QA lane `138f543` | run `51177065316` — **success** |
+| QA lane recovery commits | `80120c928d2b43413813665cc8360a9fd52f7bd8`, `138f5437507d471b2bc10d21d133f039dd968837`, `6d68304fe607d87a7b9436ec396ed67d8c1fcfd3` (head) |
+| Exact-head CI on QA lane `6d68304` | run `51177444021` — **success** |
 | Exact-head CI on `b0920cb` | run `51164067726` — **success** |
 
 Commits added since the previously-tested `ee1f4e19`:
@@ -71,12 +71,12 @@ bdfd73b feat(resend): shared webhook receiver, verification, ownership and durab
 Recovered `tests/certification/final-candidate-verification.test.ts` (from the
 prior `ee1f4e19` verification) and committed it, with this report, to the
 existing QA lane `phase8/qa-certification` (PR #12) as commit `80120c9`
-(followed by prettier formatting commit `138f543`, which is the QA lane head).
+(followed by prettier formatting commit `138f543` and report-metadata commit `6d68304`, the QA lane head).
 The QA lane base (`907e4e6`) predates the candidate's `runtime.ts` and
 `@fsts/governed-product-adapters`, so the candidate-only blocks are loaded
 dynamically and skip cleanly on the QA base (1 pass / 7 skip there); on the
 candidate `b0920cb` the full suite runs **8/8**. No merge, no force-push.
-Exact-head CI on `138f543` (run `51177065316`) is **success**.
+Exact-head CI on the QA lane head `6d68304` (run `51177444021`) is **success**.
 
 ### Task 2 — Previously resolved DQ-01..07 and SEC-01..04 defects
 
