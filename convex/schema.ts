@@ -31,6 +31,7 @@ import {
   environmentValidator,
   failureClassValidator,
   idempotencyStatusValidator,
+  jobQueueStatusValidator,
   incidentSeverityValidator,
   incidentStatusValidator,
   killSwitchScopeValidator,
@@ -781,5 +782,57 @@ export default defineSchema({
     .index('by_onboardingId', ['onboardingId'])
     .index('by_productId', ['productId'])
     .index('by_productId_tenantId', ['productId', 'tenantId'])
+    // Exact binding index: (productId, tenantId, environment) is the routing
+    // authority key. A composite index lets registration and routing query the
+    // EXACT binding (never a bounded `.take(N)` scan whose limit could hide a
+    // conflicting sibling), so uniqueness is provable rather than inferred.
+    .index('by_productId_tenantId_environment', ['productId', 'tenantId', 'environment'])
     .index('by_state', ['state']),
+
+  // ==========================================================================
+  // Durable governed job queue (Phase 8)
+  //
+  // Backing store for the worker's HttpDurableQueue client. Convex mutations
+  // are serializable, so a single mutation is the atomic unit for reserve,
+  // ack, hold, quarantine, release and dead-letter. Jobs carry their own
+  // tenant/environment partition so one tenant's worker can never reserve
+  // another tenant's work. `payloadJson` is the bounded JSON job payload
+  // (never a secret; the governed request carries only references/hashes).
+  // ==========================================================================
+  jobQueue: defineTable({
+    jobId: v.string(),
+    type: v.string(),
+    payloadJson: v.string(),
+    attempt: v.number(),
+    maxAttempts: v.number(),
+    enqueuedAt: v.number(),
+    availableAt: v.number(),
+    status: jobQueueStatusValidator,
+    tenantId: v.string(),
+    environment: v.string(),
+    leaseOwner: v.optional(v.string()),
+    leaseExpiresAt: v.optional(v.number()),
+    leaseRecoveries: v.number(),
+    reservedAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+    reason: v.optional(v.string()),
+    updatedAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index('by_jobId', ['jobId'])
+    .index('by_status_availableAt', ['status', 'availableAt'])
+    .index('by_status_leaseExpiresAt', ['status', 'leaseExpiresAt'])
+    .index('by_status_enqueuedAt', ['status', 'enqueuedAt'])
+    .index('by_tenantId_environment_status_availableAt', [
+      'tenantId',
+      'environment',
+      'status',
+      'availableAt',
+    ])
+    .index('by_tenantId_environment_status_enqueuedAt', [
+      'tenantId',
+      'environment',
+      'status',
+      'enqueuedAt',
+    ]),
 });
