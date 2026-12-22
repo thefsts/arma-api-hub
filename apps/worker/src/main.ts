@@ -6,6 +6,7 @@
 
 import { loadConfig } from '@arma/config';
 import { SafeLogger } from '@arma/observability';
+import { createWorkerLoop } from './loop.js';
 import { InMemoryQueue } from './queue.js';
 import { processJob } from './processor.js';
 
@@ -27,13 +28,24 @@ async function main(): Promise<void> {
     await processJob(queue, job, async () => ({ ok: true }), Date.now());
   };
 
-  const timer = setInterval(() => {
-    void tick();
-  }, config.API_HUB_WORKER_POLL_INTERVAL_MS);
+  const loop = createWorkerLoop({
+    intervalMs: config.API_HUB_WORKER_POLL_INTERVAL_MS,
+    tick,
+    onTickError: (error: unknown) => {
+      log.error('worker.tick.failed', {
+        errorClass: 'WORKER_TICK_FAILED',
+        errorCode: error instanceof Error ? error.message.slice(0, 64) : 'UNKNOWN',
+      });
+    },
+    onStop: () => {
+      log.info('worker.stopped', {});
+    },
+  });
+
+  loop.start();
 
   const shutdown = (): void => {
-    clearInterval(timer);
-    log.info('worker.stopped', {});
+    void loop.stop();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

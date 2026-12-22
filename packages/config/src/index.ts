@@ -9,6 +9,22 @@ import { z } from 'zod';
 export const environmentSchema = z.enum(['development', 'preview', 'production']);
 export type RuntimeEnvironment = z.infer<typeof environmentSchema>;
 
+/**
+ * Parse a boolean from an environment string without `z.coerce.boolean()`'s
+ * "any non-empty string is true" trap. Only the explicit true/false (and 1/0)
+ * spellings are accepted; anything else is a configuration error and fails
+ * closed at startup instead of silently flipping a kill switch.
+ */
+const envBoolean = z.preprocess((value) => {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') return true;
+    if (normalized === 'false' || normalized === '0') return false;
+  }
+  return value;
+}, z.boolean());
+
 export const configSchema = z.object({
   API_HUB_ENV: environmentSchema.default('development'),
   API_HUB_API_PORT: z.coerce.number().int().positive().default(8080),
@@ -21,8 +37,8 @@ export const configSchema = z.object({
     .enum(['HMAC-SHA256', 'ED25519', 'ECDSA-P256-SHA256'])
     .default('HMAC-SHA256'),
   // Fail-closed defaults: outbound delivery is disabled unless explicitly enabled.
-  API_HUB_OUTBOUND_DELIVERY_DISABLED: z.coerce.boolean().default(true),
-  API_HUB_CONNECTOR_DELIVERY_DISABLED: z.coerce.boolean().default(true),
+  API_HUB_OUTBOUND_DELIVERY_DISABLED: envBoolean.default(true),
+  API_HUB_CONNECTOR_DELIVERY_DISABLED: envBoolean.default(true),
 });
 
 export type ApiHubConfig = z.infer<typeof configSchema>;

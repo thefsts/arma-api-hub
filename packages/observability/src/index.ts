@@ -34,6 +34,10 @@ export const SAFE_METADATA_KEYS = new Set([
   'keyId',
   'algorithm',
   'killSwitchEngaged',
+  // Runtime startup metadata: environment name and the outbound-delivery
+  // kill-switch state are safe scalars that operators need in the startup log.
+  'environment',
+  'outboundDeliveryDisabled',
 ]);
 
 /** Keys that must NEVER appear in metadata (defense in depth). */
