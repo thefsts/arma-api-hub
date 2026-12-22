@@ -257,3 +257,20 @@ export const onboardingStateValidator = v.union(
   v.literal('REVOKED'),
   v.literal('REJECTED'),
 );
+
+// --- Durable governed job queue (Phase 8) ---
+
+/**
+ * Durable queue job lifecycle. READY is reservable; IN_FLIGHT is leased to a
+ * worker; HELD is paused under a governance control (no retry budget consumed);
+ * QUARANTINED is an ambiguous delivery awaiting reconciliation (never
+ * auto-replayed); ACKED and DEAD_LETTERED are terminal.
+ */
+export const jobQueueStatusValidator = v.union(
+  v.literal('READY'),
+  v.literal('IN_FLIGHT'),
+  v.literal('HELD'),
+  v.literal('QUARANTINED'),
+  v.literal('ACKED'),
+  v.literal('DEAD_LETTERED'),
+);

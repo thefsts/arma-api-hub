@@ -27,6 +27,7 @@ import {
   environmentValidator,
   failureClassValidator,
   idempotencyStatusValidator,
+  jobQueueStatusValidator,
   incidentSeverityValidator,
   incidentStatusValidator,
   killSwitchScopeValidator,
@@ -593,6 +594,31 @@ export const costExportReceiptDoc = v.object({
   schemaVersion: v.string(),
   correlationId: v.string(),
   exportedAt: v.number(),
+});
+
+// --- Durable governed job queue ---------------------------------------------
+
+export const jobQueueDoc = v.object({
+  _id: v.id('jobQueue'),
+  _creationTime: v.number(),
+  jobId: v.string(),
+  type: v.string(),
+  payloadJson: v.string(),
+  attempt: v.number(),
+  maxAttempts: v.number(),
+  enqueuedAt: v.number(),
+  availableAt: v.number(),
+  status: jobQueueStatusValidator,
+  tenantId: v.string(),
+  environment: v.string(),
+  leaseOwner: v.optional(v.string()),
+  leaseExpiresAt: v.optional(v.number()),
+  leaseRecoveries: v.number(),
+  reservedAt: v.optional(v.number()),
+  completedAt: v.optional(v.number()),
+  reason: v.optional(v.string()),
+  updatedAt: v.number(),
+  createdAt: v.number(),
 });
 
 // --- Common composite validators --------------------------------------------

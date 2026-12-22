@@ -165,6 +165,22 @@ export function requireRole(ctx: AuthorizationContext, allowed: readonly Role[])
   }
 }
 
+/**
+ * Onboarding administration authority. Creating, advancing, suspending, or
+ * revoking product-onboarding authority is a privileged CONTROL-PLANE action
+ * reserved for a HUMAN administrator. A SERVICE principal (a product calling in
+ * as its own routing identity) may NEVER administer onboarding authority, even
+ * if a durable record mistakenly grants it the `admin` role: the product must
+ * never be able to self-register or self-activate. This makes the "SERVICE
+ * principals do not hold admin" invariant enforced rather than assumed.
+ */
+export function requireAdminAuthority(ctx: AuthorizationContext): void {
+  if (ctx.principalType !== 'HUMAN') {
+    fail('FORBIDDEN', 'Onboarding administration requires a human administrator.');
+  }
+  requireRole(ctx, ['admin']);
+}
+
 export function requireSystemScope(ctx: AuthorizationContext, systemId: string): void {
   if (!canAccessSystem(ctx, systemId)) {
     fail('FORBIDDEN', 'The caller is not authorized for this system.', { systemId });
@@ -267,6 +283,68 @@ export async function resolveConnectorServiceId(
     .first();
   if (health) return health.serviceId;
   return null;
+}
+
+/**
+ * Enforce DELEGATED service authority for a Hub-internal boundary that has no
+ * end-user identity (for example the bearer-authenticated routing gate in
+ * `convex/http.ts`, which calls the routing authority on behalf of the worker).
+ *
+ * This is deliberately narrower than `requireAuthorizationContext`:
+ *   * the caller is identified by a durable SERVICE principal id (never a
+ *     caller-supplied claim), resolved from `principalAuthorizations`;
+ *   * the principal MUST be `principalType === 'SERVICE'` and MUST NOT hold a
+ *     global grant (a service can never be a cross-scope administrator);
+ *   * the principal must explicitly list the target service in `serviceIds`
+ *     (delegated routing authority) AND the requested environment in
+ *     `environments` (environment binding);
+ *   * nothing else is granted — this function returns no capability beyond the
+ *     single (service, environment) pair it just validated.
+ *
+ * Missing, unknown, suspended or revoked bindings fail closed.
+ */
+export async function requireServiceDelegation(
+  ctx: QueryCtx | MutationCtx,
+  boundaryServiceId: string,
+  targetServiceId: string,
+  environment: string,
+): Promise<AuthorizationContext> {
+  if (boundaryServiceId.trim().length === 0) {
+    fail('UNAUTHENTICATED', 'A boundary service identity is required.');
+  }
+  if (targetServiceId.trim().length === 0) {
+    fail('VALIDATION_FAILED', 'targetServiceId is required.');
+  }
+  if (environment.trim().length === 0) {
+    fail('VALIDATION_FAILED', 'environment is required.');
+  }
+  const context = await resolveAuthorizationContext(ctx, boundaryServiceId);
+  if (context === null) {
+    fail('FORBIDDEN', 'No active authorization binding exists for the boundary service.', {
+      boundaryServiceId,
+    });
+  }
+  if (context.principalType !== 'SERVICE') {
+    fail('FORBIDDEN', 'The boundary identity must be a SERVICE principal.', {
+      boundaryServiceId,
+    });
+  }
+  if (context.global) {
+    fail('FORBIDDEN', 'A service principal may never hold a global grant.', {
+      boundaryServiceId,
+    });
+  }
+  if (!context.serviceIds.has(targetServiceId)) {
+    fail('FORBIDDEN', 'The boundary service is not delegated routing authority for this service.', {
+      targetServiceId,
+    });
+  }
+  if (!context.environments.has(environment)) {
+    fail('FORBIDDEN', 'The boundary service is not authorized for this environment.', {
+      environment,
+    });
+  }
+  return context;
 }
 
 /**
