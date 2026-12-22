@@ -23,6 +23,12 @@ export interface ProcessResult {
  * Process a single reserved job. On a clean retryable failure the job is
  * re-enqueued with backoff; on terminal/ambiguous failure or exhausted
  * attempts it is dead-lettered.
+ *
+ * A handler that throws is treated as an AMBIGUOUS outcome: the side effect
+ * may or may not have happened, so the job is never retried blindly and never
+ * silently dropped — it is dead-lettered for reconciliation. The reservation
+ * is always released, so a failure can never leak an in-flight slot or lose
+ * the job.
  */
 export async function processJob<T>(
   queue: Queue<T>,
@@ -30,7 +36,16 @@ export async function processJob<T>(
   handler: JobHandler<T>,
   now: number,
 ): Promise<ProcessResult> {
-  const outcome = await handler(job);
+  let outcome: JobOutcome;
+  try {
+    outcome = await handler(job);
+  } catch (error: unknown) {
+    outcome = {
+      ok: false,
+      failureClass: 'AMBIGUOUS',
+      reason: error instanceof Error && error.message ? error.message : 'HANDLER_EXCEPTION',
+    };
+  }
 
   if (outcome.ok) {
     await queue.ack(job.jobId);
@@ -42,6 +57,9 @@ export async function processJob<T>(
 
   if (canAutoRetry(failureClass) && backoff.allowed) {
     const nextAvailableAt = now + (backoff.delayMs ?? 0);
+    // Release the reservation BEFORE re-enqueueing so the job is never both
+    // in-flight and ready (which would allow duplicate processing).
+    await queue.release(job.jobId);
     await queue.enqueue({
       ...job,
       attempt: backoff.nextAttempt ?? job.attempt + 1,
