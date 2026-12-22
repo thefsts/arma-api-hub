@@ -181,50 +181,53 @@ describe('independent — authoritative cost deduplication (real Convex indexes)
   });
 });
 
-describe.skipIf(!adapters)('independent — REGIVANTA exchange idempotency is identity-derived', () => {
-  const EXCHANGE_TYPES = adapters?.['EXCHANGE_TYPES'] as readonly string[];
-  const COMPLIANCE_CORE_EXCHANGE_VERSION = adapters?.[
-    'COMPLIANCE_CORE_EXCHANGE_VERSION'
-  ] as string;
-  const buildExchange = adapters?.['buildExchange'] as (
-    type: string,
-    meta: unknown,
-    payload: unknown,
-  ) => unknown;
-  const exchangeIdempotencyKey = adapters?.['exchangeIdempotencyKey'] as (
-    exchange: unknown,
-  ) => string;
+describe.skipIf(!adapters)(
+  'independent — REGIVANTA exchange idempotency is identity-derived',
+  () => {
+    const EXCHANGE_TYPES = adapters?.['EXCHANGE_TYPES'] as readonly string[];
+    const COMPLIANCE_CORE_EXCHANGE_VERSION = adapters?.[
+      'COMPLIANCE_CORE_EXCHANGE_VERSION'
+    ] as string;
+    const buildExchange = adapters?.['buildExchange'] as (
+      type: string,
+      meta: unknown,
+      payload: unknown,
+    ) => unknown;
+    const exchangeIdempotencyKey = adapters?.['exchangeIdempotencyKey'] as (
+      exchange: unknown,
+    ) => string;
 
-  const meta = {
-    tenantExternalRef: 'tenant-a',
-    systemExternalRef: 'sys-a',
-    sourceEventId: 'src-0001',
-    occurredAt: NOW,
-  };
+    const meta = {
+      tenantExternalRef: 'tenant-a',
+      systemExternalRef: 'sys-a',
+      sourceEventId: 'src-0001',
+      occurredAt: NOW,
+    };
 
-  it('declares the six exchange types and the v1 exchange version', () => {
-    expect(EXCHANGE_TYPES).toHaveLength(6);
-    expect(COMPLIANCE_CORE_EXCHANGE_VERSION).toBe('regivanta.compliance-core-exchange.v1');
-  });
+    it('declares the six exchange types and the v1 exchange version', () => {
+      expect(EXCHANGE_TYPES).toHaveLength(6);
+      expect(COMPLIANCE_CORE_EXCHANGE_VERSION).toBe('regivanta.compliance-core-exchange.v1');
+    });
 
-  it('produces a stable key independent of payload and timestamp', () => {
-    const a = buildExchange('operational_evidence', meta, { digest: 'sha256:aaa' });
-    const b = buildExchange(
-      'operational_evidence',
-      { ...meta, occurredAt: NOW + 9_999 },
-      { digest: 'sha256:bbb' },
-    );
-    expect(exchangeIdempotencyKey(a)).toBe(exchangeIdempotencyKey(b));
-    expect(exchangeIdempotencyKey(a)).toMatch(/^[0-9a-f]{64}$/);
-  });
+    it('produces a stable key independent of payload and timestamp', () => {
+      const a = buildExchange('operational_evidence', meta, { digest: 'sha256:aaa' });
+      const b = buildExchange(
+        'operational_evidence',
+        { ...meta, occurredAt: NOW + 9_999 },
+        { digest: 'sha256:bbb' },
+      );
+      expect(exchangeIdempotencyKey(a)).toBe(exchangeIdempotencyKey(b));
+      expect(exchangeIdempotencyKey(a)).toMatch(/^[0-9a-f]{64}$/);
+    });
 
-  it('changes the key when the exchange identity changes', () => {
-    const a = buildExchange('operational_evidence', meta, { digest: 'sha256:aaa' });
-    const c = buildExchange(
-      'operational_evidence',
-      { ...meta, sourceEventId: 'src-0002' },
-      { digest: 'sha256:aaa' },
-    );
-    expect(exchangeIdempotencyKey(a)).not.toBe(exchangeIdempotencyKey(c));
-  });
-});
+    it('changes the key when the exchange identity changes', () => {
+      const a = buildExchange('operational_evidence', meta, { digest: 'sha256:aaa' });
+      const c = buildExchange(
+        'operational_evidence',
+        { ...meta, sourceEventId: 'src-0002' },
+        { digest: 'sha256:aaa' },
+      );
+      expect(exchangeIdempotencyKey(a)).not.toBe(exchangeIdempotencyKey(c));
+    });
+  },
+);
