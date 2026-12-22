@@ -163,6 +163,13 @@
       "apiHubOwns": ["external API costs", "connector spend", "webhook cost", "vendor charges"],
       "aiHubOwns": ["AI execution costs", "model/token accounting", "agent/workflow attribution"],
       "regivantaOwns": ["allocation", "margin", "profitability", "company-wide budgets"]
+    },
+    "correlationAndIdempotency": {
+      "correlationField": "correlationId",
+      "causationField": "causationId",
+      "idempotencyField": "idempotencyKey",
+      "rule": "A cost reference is correlated to the originating governed call by correlationId and causationId and is deduplicated on idempotencyKey. A repeated reference with the same idempotencyKey resolves to the same apiHubCostEventId and never creates a second authoritative charge.",
+      "authoritativeOwner": "ARMA_API_HUB owns the authoritative cost event (apiHubCostEventId); the AI Hub reference is non-monetary and non-authoritative."
     }
   },
   "versionCompatibility": {
@@ -181,27 +188,58 @@
   "receivingSideBlockers": [
     {
       "id": "AIHUB-10-CONNECTOR-CONTRACT",
-      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
       "status": "BLOCKED",
       "detail": "Exact /v1/operations connector request/response shape, base URL, explicit paths, environment and apiVersion are not visible from arma-api-hub. No code is written against an unconfirmed shape."
     },
     {
       "id": "AIHUB-10-ISSUER-KEY-ROTATION",
-      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
       "status": "BLOCKED",
       "detail": "AI Hub signed-receipt issuer id, key id and rotation procedure are unknown. The Hub fails closed on an untrusted issuer or key."
     },
     {
       "id": "AIHUB-10-SERVICE-IDENTITY",
-      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
       "status": "BLOCKED",
       "detail": "The AI Hub service identity (routing.destination) and its envelope-verification method for the Hub's service identity are unconfirmed."
     },
     {
       "id": "AIHUB-10-OPERATION-NAMES",
-      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
       "status": "BLOCKED",
       "detail": "AI Hub operation names for governed delivery are unconfirmed; the Hub declares none."
     }
-  ]
+  ],
+  "contractDiscrepancy": {
+    "id": "AIHUB-10-OPERATIONS-VS-SERVICE-REQUESTS",
+    "status": "OPEN",
+    "owner": "FSTS AI Hub owner / AI Hub PM (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
+    "raisedBy": "FSTS MASTER PM \u2014 P0 FINAL CONVERGENCE, Chat 2 (2026-12-22)",
+    "description": "Two candidate connector surfaces are referenced for AI Hub delivery: /v1/operations and /v1/service-requests. It is not confirmed which (if either) is the authoritative AI Hub connector endpoint, nor whether one is a control-plane catalogue and the other a delivery path.",
+    "candidateSurfaces": [
+      {
+        "path": "/v1/operations",
+        "hypothesis": "operation catalogue / discovery surface",
+        "confirmed": false
+      },
+      {
+        "path": "/v1/service-requests",
+        "hypothesis": "governed service-request delivery surface",
+        "confirmed": false
+      }
+    ],
+    "resolutionRule": "The owning AI Hub PM must confirm the authoritative path, base URL, environment, apiVersion, request/response shape, service identity and operation names in fsts-ai-hub#10. This lane does not choose between the two and does not invent a third protocol.",
+    "hubBehaviourUntilResolved": "FAIL_CLOSED. routing.httpPath remains null and canonicalConnectorRequest.operationNames.declared remains empty. No adapter sends a request to either path until the owner confirms it.",
+    "whatThisLaneDidNotDo": [
+      "Did not select /v1/operations or /v1/service-requests as canonical.",
+      "Did not invent a fallback, alias or dual-path transport.",
+      "Did not write code against either unconfirmed shape."
+    ]
+  },
+  "lastReviewed": "2026-12-22",
+  "reviewedAgainst": {
+    "main": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "b0920cb8c7ea5576a843d48f56611b82cdff13ef"
+  }
 }

@@ -509,3 +509,131 @@ receipt-key confirmations (#46), AI Hub confirmations (#10), AI Hub
 `/v1/operations` vs `/v1/service-requests` PM reconciliation, and QA independent
 verification. PR #8 remains open; this lane did **not** merge to `main`, did
 **not** deploy to production, and did **not** activate any product.
+
+---
+
+## 10. P0 FINAL CONVERGENCE — Chat 2 (this segment)
+
+**PM-verified main:** `7b07b89f142d272c72abf4356b58b5ddc6d78e9f`
+**Convergence candidate (PR #10):** `b0920cb8c7ea5576a843d48f56611b82cdff13ef`
+**Final convergence PR:** #10
+**Base of this segment:** PR #8 head `04f592b8c6726029647859529696158a3047fe63`
+**Approved development environment:** Convex — ARMA / arma-api-hub /
+merry-mockingbird-631 (the ONLY approved development environment).
+
+### 10.1 PR #8 ↔ PR #10 missing-artifact inventory
+
+`docs/integration/PHASE9-CONVERGENCE-HANDOFF-PR8-TO-PR10.md` records the exact
+delta between PR #8 and convergence PR #10 at the two SHAs above:
+
+- **Direction A (PR #8 artifacts PR #10 does not carry):** 16 new files
+  (Core invocation contract, AI Hub connector contract, AI Hub + compatibility
+  fixtures, `signed-receipt.duplicate.json`, synthetic QUALIVANTA DEVELOPMENT
+  manifest + README, synthetic-identity test, registry-preservation test) plus
+  six additive deltas on shared files (`fixture-manifest.json` +72,
+  `core-transport.ts` +7 schemaVersion check, `governed-product-fixtures.test.ts`,
+  delivery report, worker-boundary contract, contract-mappings, AI-Hub
+  reconciliation). `scripts/generate-sbom.mjs` is NOT a gap — PR #10 renamed it
+  to `scripts/sbom.mjs`.
+- **Direction B (PR #10 artifacts PR #8 lacks):** `regivanta.manifest.json`,
+  the four interop adapter files, `interop-acceptance.test.ts`,
+  `core-invocation-contract.test.ts` + 20 convergence integration tests,
+  `scripts/sbom.mjs`.
+- **Convergence direction:** port PR #8's additive artifacts INTO PR #10. PR #8
+  must not be merged over PR #10 without resolving the shared files (PR #10 is
+  ahead in `packages/governed-product-adapters/src/index.ts`,
+  `manifests.generated.ts`, `packages/compliance-core-client/src/index.ts`,
+  `scripts/convex-guardrails.mjs`, `scripts/generate-reference-manifests.mjs`).
+  Apply instructions use `git checkout <PR8> -- <paths>` — no force-push, no
+  branch deletion, no merge.
+
+### 10.2 Contract artifacts (this segment)
+
+- `contracts/compliance-core/core-invocation-contract.json` — records the
+  PM-confirmed approved development environment
+  (`tenantEnvironmentIsolation.approvedDevelopmentEnvironment`: Convex / ARMA /
+  arma-api-hub / merry-mockingbird-631, `productionDeployed: false`); marks
+  `canonicalDevelopmentDeployment.approved = false` and
+  `hubDevelopmentDeployment.approved = true`; adds `lastReviewed` and
+  `reviewedAgainst` (main + convergence candidate).
+- `contracts/ai-hub/ai-hub-connector-contract.json` — adds
+  `contractDiscrepancy` (`AIHUB-10-OPERATIONS-VS-SERVICE-REQUESTS`, status
+  `OPEN`, owner AI Hub PM) recording the `/v1/operations` vs
+  `/v1/service-requests` ambiguity without selecting or inventing a protocol;
+  the Hub stays fail-closed (`routing.httpPath = null`,
+  `operationNames.declared = []`). Adds
+  `costEventReferences.correlationAndIdempotency` (correlationId / causationId /
+  idempotencyKey; ARMA API Hub owns the authoritative `apiHubCostEventId`; the
+  AI Hub reference is non-monetary and deduplicated on `idempotencyKey`).
+- `contracts/governed-product/hub-api-error-alias.json` (NEW) — normalises the
+  Hub-runtime and Chat 6 admission/policy/auth error codes (30 aliases) onto the
+  closed SDK denial vocabulary without expanding it. Every alias target is a
+  canonical code with an existing mapping; unknown codes still fail closed to
+  `UPSTREAM_UNAVAILABLE` / `TERMINAL`.
+
+### 10.3 SDK reconciliation (Chat 6)
+
+`packages/governed-product-client/src/denial-map.ts` gains
+`HUB_API_ERROR_ALIASES` and `normalizeHubErrorCode()`.
+`packages/governed-product-client/src/http-transport.ts` `extractErrorCode()`
+now accepts a canonical code directly or normalises a Hub-runtime / Chat 6 code
+through the alias map; an unrecognised code is still ignored and the transport
+falls back to the status-derived bounded code.
+
+Reconciled Chat 6 codes (credential-service binding, tenant-required validation,
+signature key binding, replay denial):
+
+| Hub / Chat 6 code | normalised code | bounded failure | disposition |
+| --- | --- | --- | --- |
+| `CREDENTIAL_SERVICE_MISMATCH` | `AUTHENTICATION_FAILED` | `AUTHENTICATION_FAILED` | TERMINAL |
+| `SIGNATURE_KEY_MISMATCH` | `AUTHENTICATION_FAILED` | `AUTHENTICATION_FAILED` | TERMINAL |
+| `TENANT_REQUIRED` | `TENANT_DENIED` | `TENANT_DENIED` | TERMINAL |
+| `TENANT_MISMATCH` | `TENANT_DENIED` | `TENANT_DENIED` | TERMINAL |
+| `NONCE_REPLAYED` | `REPLAY_DENIED` | `REPLAY_DENIED` | TERMINAL |
+| `KILL_SWITCH_ENGAGED` | `ROLLOUT_BLOCKED` | `INTEGRATION_INACTIVE` | HELD |
+| `SERVICE_NOT_ACTIVE` | `ROLLOUT_BLOCKED` | `INTEGRATION_INACTIVE` | HELD |
+| `SERVICE_NOT_APPROVED` | `ROLLOUT_BLOCKED` | `INTEGRATION_INACTIVE` | HELD |
+| `INGRESS_NOT_CONFIGURED` | `DEPENDENCY_UNAVAILABLE` | `DEPENDENCY_UNAVAILABLE` | CLEAN_RETRYABLE |
+
+HELD, AMBIGUOUS, TERMINAL and CLEAN_RETRYABLE remain distinct. `CREDENTIAL_EXPIRED`
+and `CREDENTIAL_REVOKED` are already canonical Core codes and are NOT aliased.
+
+### 10.4 Tests (this segment)
+
+`tests/integration/hub-api-error-alias.test.ts` (30 tests):
+
+- JSON artifact ↔ SDK alias table equality and count drift guard;
+- every alias target is canonical and mapped; no alias shadows a canonical code;
+- `normalizeHubErrorCode` identity for canonical codes, alias resolution, and
+  fail-closed `null` for unknown codes;
+- every Hub-runtime (PR #10) and Chat 6 admission/policy/auth code normalises
+  to a non-null canonical code;
+- Chat 6 disposition matrix (TERMINAL vs HELD vs CLEAN_RETRYABLE) preserved;
+- transport-level normalisation of `NONCE_REPLAYED`, `TENANT_REQUIRED`,
+  `CREDENTIAL_SERVICE_MISMATCH` from the response body; unknown-code fallback;
+  and a 2xx accepted receipt still meaning acceptance, not completion.
+
+### 10.5 Evidence classification
+
+- **Static:** contract artifacts, alias table, typecheck, lint, format.
+- **In-process / mocked:** all unit and integration tests above (mock
+  `FetchLike`, synthetic receipts, in-process alias normalisation).
+- **Live:** NONE. No deployment, no production call, no hosted sandbox, no
+  replacement database, no spending. The Convex ARMA / arma-api-hub /
+  merry-mockingbird-631 environment is the approved development target but was
+  not exercised live from this lane.
+
+### 10.6 Remaining blockers and cross-chat dependencies
+
+- **Core #46** (inaccessible): deployment/endpoint, auth, credential-resolution
+  and receipt-key confirmations (`CORE-46-*`).
+- **AI Hub #10** (inaccessible): `/v1/operations` vs `/v1/service-requests`
+  owner confirmation, issuer/key rotation, service identity, operation names
+  (`AIHUB-10-*`).
+- **Chat 6 (PR #19):** `CREDENTIAL_SERVICE_MISMATCH` and `SIGNATURE_KEY_MISMATCH`
+  are not yet on this branch's `packages/policy/src/admission.ts`; the alias map
+  already recognises them so the SDK stays correct once PR #19 lands.
+- **Chat 1:** executable server/worker composition; must add `HELD` to
+  `FailureClass` in `apps/worker/src/retry.ts`; consume `normalizeHubErrorCode`.
+- **Chat 4:** independent verification.
+- **Issues #22 / #28:** inaccessible; documented as blocked.

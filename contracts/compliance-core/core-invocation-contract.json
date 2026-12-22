@@ -59,13 +59,26 @@
       "reportedStatus": "NEVER_DEPLOYED",
       "reportedBy": "PM transport convergence checkpoint 2026-12-22",
       "liveInteroperabilityProven": false,
-      "note": "Receiving-side blocker: the canonical Core development deployment reports Never deployed, so no live Hub -> Core interoperability can be proven yet."
+      "note": "NOT the approved development environment. The canonical Core development deployment dusty-kookabura-339 reports Never deployed, so no live Hub -> Core interoperability can be proven yet. Receiving-side blocker CORE-46-DEPLOYMENT.",
+      "approved": false
     },
     "hubDevelopmentDeployment": {
       "name": "merry-mockingbird-631",
       "convexVersion": "1.46.0",
       "lastDeployment": "approximately 3 months before 2026-12-22",
-      "productionDeployed": false
+      "productionDeployed": false,
+      "approved": true,
+      "approvedAs": "ARMA / arma-api-hub / merry-mockingbird-631"
+    },
+    "approvedDevelopmentEnvironment": {
+      "provider": "CONVEX",
+      "project": "ARMA",
+      "projectSlug": "arma-api-hub",
+      "deployment": "merry-mockingbird-631",
+      "confirmedBy": "FSTS MASTER PM — P0 FINAL CONVERGENCE (2026-12-22)",
+      "status": "APPROVED",
+      "productionDeployed": false,
+      "note": "This is the ONLY approved development environment. No separate hosted sandbox, replacement database, deployment or paid infrastructure may be created or used. Local automated testing is permitted but is not live deployment evidence."
     }
   },
   "receiptSigning": {
@@ -109,7 +122,10 @@
     "contractVersion": "1.0.0",
     "apiVersion": "v1",
     "supportedApiVersions": ["v1"],
-    "wireToCoreVersion": { "1.0.0": "v1", "1.1.0": "v1" },
+    "wireToCoreVersion": {
+      "1.0.0": "v1",
+      "1.1.0": "v1"
+    },
     "unsupported": "UNSUPPORTED_VERSION (fail closed; no silent downgrade or implicit upgrade).",
     "contractVersionMismatch": "CORE_CONTRACT_VERSION_UNSUPPORTED",
     "apiVersionMismatch": "CORE_API_VERSION_UNSUPPORTED"
@@ -149,7 +165,7 @@
       "id": "CORE-46-DEPLOYMENT",
       "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
       "status": "BLOCKED",
-      "detail": "Canonical Core development deployment dusty-kookabura-339 reports Never deployed. Approved existing deployment and the sanctioned service-function invocation mechanism must be confirmed by the Core PM before live interoperability can be proven."
+      "detail": "Approved development environment is Convex ARMA / arma-api-hub / merry-mockingbird-631 (PM-confirmed 2026-12-22). The canonical Core development deployment dusty-kookabura-339 reports Never deployed. The Core PM must confirm which existing Core deployment is the sanctioned target and the sanctioned service-function invocation mechanism before live interoperability can be proven."
     },
     {
       "id": "CORE-46-AUTH-CONFIRM",
@@ -169,5 +185,10 @@
       "status": "BLOCKED",
       "detail": "Confirm the live Core receipt issuer, key id and overlapping rotation procedure (fixtures use synthetic material only)."
     }
-  ]
+  ],
+  "lastReviewed": "2026-12-22",
+  "reviewedAgainst": {
+    "main": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "b0920cb8c7ea5576a843d48f56611b82cdff13ef"
+  }
 }
