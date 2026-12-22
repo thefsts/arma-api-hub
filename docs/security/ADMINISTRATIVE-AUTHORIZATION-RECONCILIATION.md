@@ -127,12 +127,35 @@ Metadata passes through `redactMetadata()`, which keeps only allow-listed keys
 and drops anything that looks like a secret. The credential reference is never
 recorded (asserted by test).
 
-> **Note on denied attempts.** Convex rolls back all writes when a mutation
-> throws, so a `DENIED` audit row cannot be persisted by the mutation that
-> denies. Denied administrative attempts are rejected at the runtime boundary
-> and surfaced through structured error codes and the observability log; a
-> durable denial record would require a separate, non-transactional sink, which
-> is out of scope for this task and is recorded as a remaining item in §6.
+### 4.1 Durable denied-administration audit (added on the release candidate)
+
+Convex rolls back all writes when a mutation throws, so a `DENIED` audit row
+cannot be persisted by the mutation that denies. A rejected administrative
+attempt is therefore recorded by a **separate, non-transactional sink**:
+
+- `convex/audit.ts` → `recordDeniedAdministration` is an `internalMutation`
+  (not client-callable) that inserts a `DENIED` row. It **grants nothing**: it
+  returns only the new audit row id, resolves no authorization context, and
+  cannot be used to obtain access.
+- `actor` is **never caller-supplied**. It is derived server-side from
+  `getVerifiedSubject(ctx)`; an unauthenticated or untrusted caller is recorded
+  as `unauthenticated`, so a denied caller cannot attribute its attempt to
+  another principal.
+- Metadata passes through `redactMetadata()` (allow-list + secret pattern), so
+  a rejected attempt can never persist a secret.
+- The three governed entry points are **actions** —
+  `registerGoverned`, `advanceStateGoverned`, `setLifecycleStateGoverned` in
+  `convex/productOnboardings.ts`. An action is not transactional, so it calls
+  the authoritative mutation, catches the denial, commits the `DENIED` row in a
+  separate transaction, and **rethrows the original denial unchanged**.
+- Only authorization denials (`UNAUTHENTICATED`, `FORBIDDEN`) are recorded. An
+  ordinary business error (`CONFLICT`, `NOT_FOUND`, `VALIDATION_FAILED`) is
+  rethrown as-is and produces no `DENIED` row.
+
+Authorization is **not weakened**: the decision is still made by the
+authoritative mutation, which still fails closed and still throws the same
+structured denial the caller would receive without the sink. The sink writes
+*after* the denial, never instead of it.
 
 ## 5. Boundary guarantees preserved
 
@@ -162,12 +185,16 @@ evidence, or expose credentials:
    approved development deployment (`merry-mockingbird-631`) by an owner action
    with `principalType: 'HUMAN'`, `roles: ['admin']`, `global: true`, and all
    environments. No live provisioning is performed by this task.
-3. **Durable denial audit sink** (see §4) is a follow-up if the PM requires
-   persisted records of rejected administrative attempts.
+3. ~~**Durable denial audit sink**~~ — **completed on the release candidate**
+   (see §4.1). Rejected administrative attempts are now recorded durably by
+   `convex/audit.ts` → `recordDeniedAdministration`, invoked by the governed
+   action entry points. The sink is internal-only, derives `actor` server-side,
+   and grants nothing.
 
 ## 7. Verification
 
 `tests/security/admin-authorization-mfa-audit.test.ts` (12 tests, IN-PROCESS)
+and `tests/security/durable-denial-audit.test.ts` (13 tests, IN-PROCESS)
 proves: password-only and claim-less identities are denied; `amr` second-factor
 and `acr=mfa` identities are accepted; a `SERVICE` principal with an `admin`
 role and MFA is still denied; `register` / `advanceState` /
@@ -175,3 +202,73 @@ role and MFA is still denied; `register` / `advanceState` /
 principal with no secret-bearing metadata; a global `HUMAN` admin can
 administer across environments and service identities while a scoped admin
 cannot escalate service or environment.
+
+`tests/security/durable-denial-audit.test.ts` additionally proves the durable
+denial sink: a password-only admin, an unauthenticated caller, an untrusted
+issuer, a `SERVICE` principal with an admin role, and a scoped admin denied on
+environment each leave exactly one `DENIED` audit row with the correct actor,
+action, target and reason, while the original denial is still thrown; an
+authorized call writes only a `SUCCESS` row; an ordinary `CONFLICT` writes no
+`DENIED` row; the sink is internal-only and returns only a row id; and the raw
+mutation still rolls back its audit write on throw (which is why the action
+wrapper exists).
+
+## 8. Reconciliation with Chat 5 (identity, MFA, administrative provisioning)
+
+Chat 5's lane (`phase8/chat5-hub-convergence`, head
+`a486604adce6e2fd1105af3017e63806568bd3ec`, merged to `main` as PR #5) owns the
+Hub's authorization architecture. This section records that the convergence
+candidate **preserves that architecture verbatim** and that the MFA and
+administrative-provisioning additions are strictly additive.
+
+**Documents are byte-identical.** `docs/security/ADR-0005-authentication-decision.md`,
+`docs/onboarding/SERVICE-ONBOARDING.md` and
+`docs/architecture/PRODUCT-REGISTRATION-ISOLATION.md` show **no diff** between
+Chat 5's lane head and the candidate. ADR-0005's five decisions are unchanged:
+
+1. every control-plane data function is an internal function (the candidate has
+   0 public functions \u2014 `convex:guardrails` asserts it);
+2. `convex/auth.config.ts` is intentionally not committed (the guardrails script
+   still reports `auth.config.ts present: false`);
+3. authorization is server-derived, never caller-supplied (`trustedIssuer` \u2192
+   `getVerifiedSubject` \u2192 `resolveAuthorizationContext`);
+4. the trusted issuer is configuration and fails closed (`ARMA_TRUSTED_ISSUER`);
+5. cross-scope access requires an explicit, durable `global: true` grant.
+
+**MFA is additive, not a change of model.** ADR-0005 defines the verified
+subject and the durable record; it does not define a second-factor requirement.
+`requireGovernedAdminAuthority` composes `requireAuthorizationContext` +
+`requireAdminAuthority` + `requireMfaAssurance`. The MFA claim is read from the
+standard OIDC `amr` / `acr` claims the trusted issuer already signs, so no new
+identity provider, no Clerk application, and no frontend are introduced \u2014
+consistent with ADR-0005's "no fake authentication provider" and with the
+headless-Hub constraint. An identity that carries no second-factor claim is
+denied, which is the fail-closed extension of ADR-0005's "missing, malformed,
+unknown, or untrusted identity fails closed".
+
+**Administrative provisioning matches ADR-0005's durable-grant model.** The two
+canonical administrators (Curtis Weems = `FSTS_OWNER`, Justin Thomas =
+`FSTS_SUPER_ADMIN`) are modeled as durable `principalAuthorizations` records
+with `principalType: 'HUMAN'`, `roles: ['admin']`, `global: true`, and all
+environments \u2014 exactly ADR-0005's "explicit, durable global grant". No live
+provisioning is performed by this task (see \u00a76 item 2); the model and the
+required record shape are documented, and the tests seed the same shape
+synthetically.
+
+**Chat 5's own tests still pass.** `tests/integration/arma-product-onboarding.test.ts`
+(28 tests) and `tests/integration/product-registration-isolation.test.ts`
+(12 tests) \u2014 40 tests, IN-PROCESS \u2014 pass unchanged in semantics. The only
+diff in the onboarding test is that its synthetic router fixture now holds
+`roles: ['admin']` (governed onboarding writes require HUMAN admin authority)
+and seeds a provisioned credential version; no assertion about the routing
+decision was weakened (the `toEqual` \u2192 `toMatchObject` changes only
+accommodate an added, non-authorization field on the decision object).
+
+**Nothing in Chat 5's lane was overwritten.** The candidate's `convex/lib/authz.ts`
+still exports the complete Chat 5 surface: `trustedIssuer`, `getVerifiedSubject`,
+`resolveAuthorizationContext`, `requireAuthorizationContext`, `requireGlobal`,
+`requireRole`, `requireAdminAuthority`, `requireSystemScope`,
+`requireServiceScope`, `requireTenantScope`, `requireCustomerScope`,
+`requireCapability`, `requireEnvironment`, `requireServiceBinding`,
+`requireServiceDelegation`, `filterByServiceScope`, `filterBySystemScope`,
+`resolveConnectorServiceId`.
