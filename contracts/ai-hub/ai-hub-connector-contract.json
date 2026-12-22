@@ -190,7 +190,7 @@
       "id": "AIHUB-10-CONNECTOR-CONTRACT",
       "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
       "status": "BLOCKED",
-      "detail": "Exact /v1/operations connector request/response shape, base URL, explicit paths, environment and apiVersion are not visible from arma-api-hub. No code is written against an unconfirmed shape."
+      "detail": "AI Hub main 3fe09445 has an existing connector calling POST /v1/operations with credential references and a short-lived service token. The Hub's governed ingress is POST /v1/dispatch. Formal agreement that /v1/dispatch is the authoritative governed ingress, and reconciliation of the existing /v1/operations connector to it, is requested from the AI Hub PM and NOT yet confirmed. Exact base URL, environment, apiVersion and request/response shape are not visible from arma-api-hub. No code is written against an unconfirmed shape."
     },
     {
       "id": "AIHUB-10-ISSUER-KEY-ROTATION",
@@ -213,33 +213,83 @@
   ],
   "contractDiscrepancy": {
     "id": "AIHUB-10-OPERATIONS-VS-SERVICE-REQUESTS",
-    "status": "OPEN",
+    "status": "OPEN_PENDING_FORMAL_AGREEMENT",
     "owner": "FSTS AI Hub owner / AI Hub PM (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
     "raisedBy": "FSTS MASTER PM \u2014 P0 FINAL CONVERGENCE, Chat 2 (2026-12-22)",
-    "description": "Two candidate connector surfaces are referenced for AI Hub delivery: /v1/operations and /v1/service-requests. It is not confirmed which (if either) is the authoritative AI Hub connector endpoint, nor whether one is a control-plane catalogue and the other a delivery path.",
+    "description": "Three surfaces are now in play for AI Hub <-> API Hub delivery and they must be reconciled by the owning AI Hub PM: (1) POST /v1/dispatch is the API Hub's documented governed ingress (the Hub-side endpoint a product or peer calls); (2) POST /v1/operations is the AI Hub's EXISTING connector path, which calls with credential references and a short-lived service token; (3) /v1/service-requests is an older proposed delivery path. It is not confirmed which surface the AI Hub will call to deliver a governed request to the Hub, nor whether the AI Hub's existing /v1/operations connector should be re-pointed at the Hub's /v1/dispatch ingress.",
+    "aiHubMain": "3fe0944594533685d1bd1786d42f076ae86d67d3",
+    "aiHubFinding": "AI Hub main 3fe09445 has an existing connector that calls POST /v1/operations with credential references and a short-lived service token. That is a client-side connector path in the AI Hub repository, not a Hub-hosted governed invocation endpoint.",
+    "hubGovernedIngress": {
+      "path": "/v1/dispatch",
+      "method": "POST",
+      "host": "ARMA API HUB (apps/api/src/app.ts)",
+      "requestShape": "{ envelope: GovernedRequest, body: string }",
+      "successStatus": 202,
+      "successBody": "strict SignedReceipt (subjectType SERVICE_REQUEST; status ACCEPTED or DUPLICATE; accepted true)",
+      "successHeaders": ["x-arma-trace-id", "x-arma-job-id", "x-arma-receipt-status"],
+      "authentication": "Signed governed envelope: HMAC-SHA256 over canonical envelope; credential resolved by serviceIdentityId (never a caller-supplied key id); environment binding; clock-skew bound; durable idempotency on requestId.",
+      "authorization": "deriveHubScope(action) must resolve to exactly one least-privilege Hub scope; otherwise 400 UNKNOWN_OPERATION.",
+      "failClosed": "503 INGRESS_NOT_CONFIGURED / 503 RECEIPT_SIGNING_NOT_CONFIGURED / 503 DEPENDENCY_UNAVAILABLE when the Hub has no enqueue or receipt signer; the Hub never accepts unacknowledgeable work.",
+      "documentedBy": "AI Hub issue #10 comment 7969683792 (per PM closeout 2026-12-22T23:05:06Z) documents the actual /v1/dispatch signed ingress; authority and client alignment still require formal confirmation from the AI Hub PM.",
+      "confirmed": false
+    },
+    "hubOperationsMonitoringRoutes": {
+      "paths": [
+        "POST /v1/operations/events",
+        "GET /v1/operations/events",
+        "GET /v1/operations/readiness",
+        "GET /v1/operations/metrics"
+      ],
+      "kind": "AUTHENTICATED MONITORING / OPERATIONS SURFACE (operator token)",
+      "isGovernedInvocationEndpoint": false,
+      "note": "These /v1/operations/* routes on the Hub are monitoring and readiness routes. They are NOT a governed invocation endpoint and must NOT be conflated with the AI Hub's POST /v1/operations connector path or with the Hub's POST /v1/dispatch governed ingress."
+    },
     "candidateSurfaces": [
       {
+        "path": "/v1/dispatch",
+        "side": "ARMA_API_HUB (server)",
+        "role": "Hub governed ingress \u2014 the documented endpoint the Hub exposes for signed governed requests",
+        "confirmed": false
+      },
+      {
         "path": "/v1/operations",
-        "hypothesis": "operation catalogue / discovery surface",
+        "side": "FSTS_AI_HUB (client connector)",
+        "role": "AI Hub existing connector call (credential references + short-lived service token)",
         "confirmed": false
       },
       {
         "path": "/v1/service-requests",
-        "hypothesis": "governed service-request delivery surface",
+        "side": "proposed",
+        "role": "older proposed governed service-request delivery path",
         "confirmed": false
       }
     ],
-    "resolutionRule": "The owning AI Hub PM must confirm the authoritative path, base URL, environment, apiVersion, request/response shape, service identity and operation names in fsts-ai-hub#10. This lane does not choose between the two and does not invent a third protocol.",
-    "hubBehaviourUntilResolved": "FAIL_CLOSED. routing.httpPath remains null and canonicalConnectorRequest.operationNames.declared remains empty. No adapter sends a request to either path until the owner confirms it.",
+    "formalAgreementRequest": {
+      "to": "FSTS AI Hub PM (thefsts/fsts-ai-hub#10)",
+      "ask": "Confirm in writing that POST /v1/dispatch (request { envelope, body }; 202 + signed receipt) is the authoritative governed ingress for AI Hub -> API Hub delivery, and reconcile the AI Hub's existing POST /v1/operations connector to it (or state the exact contract of /v1/operations if the AI Hub intends to keep its own connector and have the Hub call it).",
+      "itemsToConfirm": [
+        "Authoritative surface and direction (who calls whom).",
+        "Base URL, environment and apiVersion for each side.",
+        "Service identities and the credential-reference / short-lived-token mechanism vs the signed governed envelope.",
+        "Signed-receipt issuer, key id and overlapping rotation.",
+        "Operation names for governed delivery (the Hub declares none).",
+        "Cost-event reference correlation (correlationId / causationId / idempotencyKey)."
+      ],
+      "status": "REQUESTED_NOT_YET_CONFIRMED"
+    },
+    "resolutionRule": "The owning AI Hub PM must confirm the authoritative surface, direction, base URL, environment, apiVersion, request/response shape, service identity and operation names in fsts-ai-hub#10. This lane does not choose between the surfaces and does not invent a third protocol or a parallel connector.",
+    "hubBehaviourUntilResolved": "FAIL_CLOSED. routing.httpPath remains null and canonicalConnectorRequest.operationNames.declared remains empty. No adapter sends a request to any of /v1/dispatch, /v1/operations or /v1/service-requests until the owner confirms the contract.",
     "whatThisLaneDidNotDo": [
-      "Did not select /v1/operations or /v1/service-requests as canonical.",
-      "Did not invent a fallback, alias or dual-path transport.",
-      "Did not write code against either unconfirmed shape."
+      "Did not select /v1/dispatch, /v1/operations or /v1/service-requests as the confirmed AI Hub connector path.",
+      "Did not invent a fallback, alias, dual-path transport or parallel connector.",
+      "Did not write code against any unconfirmed shape.",
+      "Did not conflate the Hub's /v1/operations/* monitoring routes with a governed invocation endpoint."
     ]
   },
   "lastReviewed": "2026-12-22",
   "reviewedAgainst": {
-    "main": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
-    "convergenceCandidate": "b0920cb8c7ea5576a843d48f56611b82cdff13ef"
+    "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "356822c8b81d073ec01d30f400fddd20cea48dd9",
+    "aiHubMain": "3fe0944594533685d1bd1786d42f076ae86d67d3"
   }
 }

@@ -62,11 +62,32 @@ This boundary is already encoded inside `arma-api-hub`:
 | `contracts/governed-product/fixtures/v1.0.0/aihub-receipt.{accepted,duplicate,rejected}.json` | SYNTHETIC AI Hub boundary receipts. | **Present, tested.** |
 | `contracts/governed-product/fixtures/v1.0.0/aihub-cost-reference.json` | AI Hub cost-event reference fixture (no monetary amount). | **Present, tested.** |
 
-**There is no `/v1/operations` connector in `arma-api-hub`.** The Hub's Phase 0
-HTTP surface declares only `GET /healthz`, `GET /readyz`, and `POST /v1/validate`
-(`apps/api/src/app.ts`). The `/v1/operations` connector referenced by the
-directive lives on the **AI Hub** side and could not be inspected. This lane did
-**not** create a competing connector.
+**The Hub's governed ingress is `POST /v1/dispatch`.** The convergence head
+(`apps/api/src/app.ts`) exposes the following HTTP surface: `GET /healthz`,
+`GET /readyz`, `GET /v1/health`, `GET /v1/metrics`, `POST /v1/validate`, and
+`POST /v1/dispatch`. `/v1/dispatch` accepts `{ envelope: GovernedRequest, body: string }`
+and, on success, returns **HTTP 202** with a strict `SignedReceipt` body
+(`subjectType: SERVICE_REQUEST`, `status: ACCEPTED | DUPLICATE`, `accepted: true`)
+and headers `x-arma-trace-id`, `x-arma-job-id`, `x-arma-receipt-status`. It
+authenticates the signed governed envelope, resolves the credential by
+`serviceIdentityId` (never a caller-supplied key id), enforces environment
+binding and clock skew, authorizes via `deriveHubScope(action)`, and fails
+closed with `503 INGRESS_NOT_CONFIGURED` / `503 RECEIPT_SIGNING_NOT_CONFIGURED`
+/ `503 DEPENDENCY_UNAVAILABLE` when it cannot durably enqueue or sign a receipt.
+
+**The Hub's `/v1/operations/*` routes are monitoring, not invocation.** The Hub
+also exposes `POST /v1/operations/events`, `GET /v1/operations/events`,
+`GET /v1/operations/readiness`, and `GET /v1/operations/metrics` behind an
+operator token. These are an authenticated **monitoring / operations** surface
+and are **not** a governed invocation endpoint. They must not be conflated with
+the AI Hub's existing `POST /v1/operations` connector path or with the Hub's
+`POST /v1/dispatch` governed ingress.
+
+**The AI Hub's existing connector is `POST /v1/operations`.** Per AI Hub main
+`3fe0944594533685d1bd1786d42f076ae86d67d3`, the AI Hub's existing connector
+calls `POST /v1/operations` with credential references and a short-lived service
+token. That is a client-side connector path in the AI Hub repository and is not
+hosted by the Hub. This lane did **not** create a competing connector.
 
 ---
 
@@ -74,6 +95,21 @@ directive lives on the **AI Hub** side and could not be inspected. This lane did
 
 Each item states the requirement the API Hub can satisfy and the question that
 must be answered on the AI Hub side before any live integration.
+
+### 3.0 Formal agreement on `/v1/dispatch` as the governed ingress
+
+- **API Hub position:** `POST /v1/dispatch` is the Hub's documented governed
+  ingress (request `{ envelope, body }`; 202 + signed receipt). AI Hub issue #10
+  comment `7969683792` documents this signed ingress. Authority and client
+  alignment still require **formal confirmation** from the AI Hub PM.
+- **Formal agreement requested:** the AI Hub PM is asked to confirm in writing
+  that `POST /v1/dispatch` is the authoritative governed ingress for
+  AI Hub \u2192 API Hub delivery, and to reconcile the AI Hub's existing
+  `POST /v1/operations` connector to it (or, if the AI Hub intends to keep its
+  own connector and have the Hub call it, to state the exact contract of
+  `/v1/operations`).
+- **Status:** `REQUESTED_NOT_YET_CONFIRMED`. The Hub stays fail-closed
+  (`routing.httpPath: null`, `operationNames.declared: []`) until confirmed.
 
 ### 3.1 Existing `/v1/operations` connector
 
@@ -184,9 +220,13 @@ labelled SYNTHETIC issuer/key, never an approved AI Hub identity).
 lane.** The `/v1/operations` connector shape, the AI Hub service identity, its
 receipt issuer/key material, its operation names, and its rotation procedure
 must be supplied by the AI Hub owner before live integration can be implemented.
-These are recorded as `receivingSideBlockers` in
-`contracts/ai-hub/ai-hub-connector-contract.json`
-(`AIHUB-10-CONNECTOR-CONTRACT`, `AIHUB-10-ISSUER-KEY-ROTATION`,
-`AIHUB-10-SERVICE-IDENTITY`, `AIHUB-10-OPERATION-NAMES`). Until then the API Hub
-side is complete and tested against the shared contracts, and fails closed on
-any unconfirmed AI Hub endpoint or untrusted receipt.
+Formal agreement that `POST /v1/dispatch` is the authoritative governed ingress
+\u2014 and reconciliation of the existing `POST /v1/operations` connector to it \u2014 is
+requested from the AI Hub PM and is **not yet confirmed** (see
+`contractDiscrepancy.formalAgreementRequest` in
+`contracts/ai-hub/ai-hub-connector-contract.json`). These are recorded as
+`receivingSideBlockers` (`AIHUB-10-CONNECTOR-CONTRACT`,
+`AIHUB-10-ISSUER-KEY-ROTATION`, `AIHUB-10-SERVICE-IDENTITY`,
+`AIHUB-10-OPERATION-NAMES`). Until then the API Hub side is complete and tested
+against the shared contracts, and fails closed on any unconfirmed AI Hub
+endpoint or untrusted receipt.
