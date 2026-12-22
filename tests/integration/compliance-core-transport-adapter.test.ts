@@ -69,10 +69,14 @@ function confirmedContract(overrides: Partial<CoreEndpointContract> = {}): CoreE
   };
 }
 
-function envelope(serviceIdentityId = 'svc-arma-api-hub-dev', environment = 'DEVELOPMENT') {
+function envelope(
+  serviceIdentityId = 'svc-arma-api-hub-dev',
+  environment = 'DEVELOPMENT',
+  tenantId = 'SYNTH-TENANT-A',
+) {
   return buildGovernedEnvelope({
     apiVersion: 'v1',
-    tenantId: 'SYNTH-TENANT-A',
+    tenantId,
     serviceIdentityId,
     productId: 'arma-system-360',
     environment,
@@ -984,5 +988,106 @@ describe('createUnconfirmedCoreTransport — default when no surface is confirme
     const health = await transport.health();
     expect(health.status).toBe('UNAVAILABLE');
     expect(health.killSwitchEngaged).toBe(true);
+  });
+});
+
+describe('PM follow-up — originating identity vs Hub-to-Core principal', () => {
+  const BINDINGS = [
+    { serviceIdentityId: 'svc-product-alpha', tenantIds: ['SYNTH-TENANT-A', 'SYNTH-TENANT-B'] },
+    { serviceIdentityId: 'svc-product-beta', tenantIds: ['SYNTH-TENANT-C'] },
+  ];
+
+  function transportWithBindings(
+    invoker: CoreServiceInvoker,
+    bindings: typeof BINDINGS | undefined,
+  ) {
+    return createCoreServiceTransport({
+      endpoint: confirmedContract(),
+      invoker,
+      declaredContract: DECLARED_CONTRACT,
+      entrypoints: ENTRYPOINTS,
+      receiptVerification: RECEIPT_VERIFICATION,
+      now: () => NOW,
+      ...(bindings !== undefined ? { approvedOriginatingIdentities: bindings } : {}),
+    });
+  }
+
+  it('relays multiple approved originating products/tenants while presenting the Hub principal to Core', async () => {
+    const calls: CoreInvocationRequest[] = [];
+    const transport = transportWithBindings(acceptingInvoker(calls), BINDINGS);
+
+    const alpha = await transport.forward(envelope('svc-product-alpha'), GOVERNED_BODY);
+    const beta = await transport.forward(
+      envelope('svc-product-beta', 'DEVELOPMENT', 'SYNTH-TENANT-C'),
+      GOVERNED_BODY,
+    );
+
+    expect(alpha.ok).toBe(true);
+    expect(beta.ok).toBe(true);
+    expect(calls).toHaveLength(2);
+
+    // The Core always sees the Hub's own authenticated principal ...
+    expect(calls[0]?.serviceIdentityId).toBe('svc-arma-api-hub-dev');
+    expect(calls[1]?.serviceIdentityId).toBe('svc-arma-api-hub-dev');
+    // ... never the originating identity, which is carried separately for audit.
+    expect(calls[0]?.originatingServiceIdentityId).toBe('svc-product-alpha');
+    expect(calls[0]?.tenantId).toBe('SYNTH-TENANT-A');
+    expect(calls[1]?.originatingServiceIdentityId).toBe('svc-product-beta');
+    expect(calls[1]?.tenantId).toBe('SYNTH-TENANT-C');
+  });
+
+  it('rejects an unapproved originating identity without calling the Core', async () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const transport = transportWithBindings(invoker, BINDINGS);
+    const result = await transport.forward(envelope('svc-rogue-product'), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('AUTHENTICATION_FAILED');
+      expect(result.error.context?.['disposition']).toBe('TERMINAL');
+    }
+    expect(invoker).not.toHaveBeenCalled();
+  });
+
+  it('rejects an approved identity acting for an unapproved tenant without calling the Core', async () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const transport = transportWithBindings(invoker, BINDINGS);
+    // alpha is approved for A/B, not C.
+    const result = await transport.forward(
+      envelope('svc-product-alpha', 'DEVELOPMENT', 'SYNTH-TENANT-C'),
+      GOVERNED_BODY,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.error).toBe('TENANT_DENIED');
+      expect(result.error.context?.['disposition']).toBe('TERMINAL');
+    }
+    expect(invoker).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed approved-originating binding configuration at construction', () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const bad: Array<readonly { serviceIdentityId: string; tenantIds: readonly string[] }[]> = [
+      [],
+      [{ serviceIdentityId: '   ', tenantIds: ['SYNTH-TENANT-A'] }],
+      [{ serviceIdentityId: 'svc-product-alpha', tenantIds: [] }],
+      [{ serviceIdentityId: 'svc-product-alpha', tenantIds: ['  '] }],
+    ];
+    for (const bindings of bad) {
+      try {
+        transportWithBindings(invoker, bindings);
+        throw new Error('expected CORE_ORIGINATING_BINDING_INVALID');
+      } catch (err) {
+        expect((err as CoreEndpointContractError).code).toBe('CORE_ORIGINATING_BINDING_INVALID');
+      }
+    }
+  });
+
+  it('keeps single-identity mode fail-closed when no bindings are configured', async () => {
+    const invoker = vi.fn(async () => ({ ok: true as const, body: '{}' }));
+    const transport = transportWithBindings(invoker, undefined);
+    const result = await transport.forward(envelope('svc-product-alpha'), GOVERNED_BODY);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.error).toBe('AUTHENTICATION_FAILED');
+    expect(invoker).not.toHaveBeenCalled();
   });
 });
