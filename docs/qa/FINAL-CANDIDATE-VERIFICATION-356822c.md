@@ -283,6 +283,26 @@ in-memory and convex-test harnesses), **CONTRACT** (schema/contract/fixture
 assertions), **BLOCKED** (external dependency unavailable), **NOT EXECUTED**
 (requires explicit authorization / live environment).
 
+### 8.1 Where the evidence lives
+
+The probe suite, this report and the evidence bundle were committed to a new
+branch based on the exact candidate (candidate `356822c` itself is untouched):
+
+- Branch: `phase8/qa-final-verification-356822c`
+- Head: `d037032` (plus a follow-up documentation commit) — single QA commit on
+  top of `356822c8b81d073ec01d30f400fddd20cea48dd9`
+- Files: `tests/certification/independent-final-review.test.ts`,
+  `docs/qa/FINAL-CANDIDATE-VERIFICATION-356822c.md`, `docs/qa/evidence/*`
+
+On that branch `pnpm test` gives **78 files passed, 1 skipped (79); 1,468 tests
+passed, 4 skipped (1,472)** — i.e. the candidate's 1,453 plus Chat 4's 15
+independent probes. The repository's CI workflow triggers only on pushes to
+`main`, pull requests to `main`, or manual `workflow_dispatch`; the integration
+token has no `actions:write` scope, so no branch CI run was triggered. The
+authoritative exact-head CI evidence therefore remains run `51180183813`
+(success) on the candidate `356822c` itself, and the branch differs from it
+only by this QA test and QA documentation.
+
 ---
 
 ## 9. Cross-chat dependencies and remaining actions
