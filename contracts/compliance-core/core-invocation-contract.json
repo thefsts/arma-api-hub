@@ -20,7 +20,13 @@
       "readiness": "service.complianceServiceReadiness",
       "registerContracts": "service.registerComplianceServiceContracts"
     },
-    "entrypointRule": "Configured entrypoints must equal the declared Core entrypoints (CORE_ENTRYPOINT_NOT_PERMITTED). HTTP paths are only accepted for an explicitly confirmed HTTP_GATEWAY surface; no HTTP path is invented."
+    "entrypointRule": "Configured entrypoints must equal the declared Core entrypoints (CORE_ENTRYPOINT_NOT_PERMITTED). HTTP paths are only accepted for an explicitly confirmed HTTP_GATEWAY surface; no HTTP path is invented.",
+    "newestCoreAuthority": {
+      "coreMain": "71221103e6005f6d6090ebec9efbcfd4cb9b1b3f",
+      "confirmedBy": "FSTS MASTER PM \u2014 P0 architecture alignment (issue #11, 2026-12-22)",
+      "finding": "Core main 71221103 names service.invokeComplianceService and the governed service functions. It does NOT publish an approved HTTP URL for Hub -> Core invocation.",
+      "consequence": "Any HTTP endpoint previously assumed for Core invocation is eliminated. The sanctioned mechanism remains the Convex service-function surface reached through the injected CoreServiceInvoker. No HTTP path is declared or invented by this contract."
+    }
   },
   "serviceAuthentication": {
     "hubPrincipal": "CoreEndpointContract.serviceIdentityId — the Hub's own authenticated principal presented to Core.",
@@ -126,6 +132,12 @@
       "1.0.0": "v1",
       "1.1.0": "v1"
     },
+    "versionAxes": {
+      "hubWireVersion": "The version on the Hub <-> product wire (GovernedRequest.apiVersion / GovernedSuccess / error envelope schemaVersion). Owned by ARMA API HUB; currently 1.0.0 / v1.",
+      "coreApiVersion": "The version of the Compliance Core service-function contract (contract.json apiVersion). Owned by COMPLIANCE CORE; currently v1. Declared in the vendored registry, never inferred from the Hub wire version.",
+      "schemaVersion": "The per-payload schema version (envelope, signed receipt). Owned by the schema in packages/contracts; currently 1.0.0.",
+      "rule": "These three axes are DISTINCT and are never conflated. A Hub wire version never implies a Core API version and vice-versa. Each axis is checked against its own declared authority; a mismatch on any axis fails closed."
+    },
     "unsupported": "UNSUPPORTED_VERSION (fail closed; no silent downgrade or implicit upgrade).",
     "contractVersionMismatch": "CORE_CONTRACT_VERSION_UNSUPPORTED",
     "apiVersionMismatch": "CORE_API_VERSION_UNSUPPORTED"
@@ -188,7 +200,25 @@
   ],
   "lastReviewed": "2026-12-22",
   "reviewedAgainst": {
-    "main": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
-    "convergenceCandidate": "b0920cb8c7ea5576a843d48f56611b82cdff13ef"
+    "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "356822c8b81d073ec01d30f400fddd20cea48dd9",
+    "coreMain": "71221103e6005f6d6090ebec9efbcfd4cb9b1b3f",
+    "corePinnedRegistry": "c7ac04b2d40624bef1742f819a9f7eee43e3d12c",
+    "coreRebaseline": "2c8574d00cb235547fa5ae0b5b50e5ab6ac80c40"
+  },
+  "confirmationStatus": {
+    "state": "PARTIALLY_CONFIRMED_FAIL_CLOSED",
+    "confirmed": [
+      "Core main 71221103 names service.invokeComplianceService and governed service functions (not an HTTP URL).",
+      "The 8 vendored registry blobs are byte-identical to Core main 71221103 (26 operations / 19 routable / 7 unroutable, 22 Core scopes, 8 Hub scopes, 11 governed actions).",
+      "Hub wire, Core API and schema versions are three distinct axes (see versionCompatibility.versionAxes)."
+    ],
+    "unconfirmed": [
+      "CORE-46-DEPLOYMENT \u2014 sanctioned Core deployment target and invocation mechanism for live interoperability.",
+      "CORE-46-AUTH-CONFIRM \u2014 Core-side acceptance of the Hub principal + originatingServiceIdentityId/tenantId audit binding.",
+      "CORE-46-CREDENTIAL-RESOLUTION \u2014 credential-reference resolution and rotation procedure.",
+      "CORE-46-RECEIPT-KEY \u2014 live Core receipt issuer, key id and overlapping rotation."
+    ],
+    "liveInteroperability": "NOT PROVEN. Transport remains fail-closed until the four receiving-side blockers are confirmed by the Compliance Core PM."
   }
 }
