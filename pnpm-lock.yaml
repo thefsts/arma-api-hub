@@ -32,6 +32,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: 4.1.12
         version: 4.1.12(vitest@4.1.12)
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       convex-test:
         specifier: 0.0.59
         version: 0.0.59(convex@1.52.0)
