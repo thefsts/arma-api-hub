@@ -1,403 +1,271 @@
-# Resend PR #15 — Final Integration Handoff
+# Shared Resend Receiver — Consumer Integration Handoff (QUALIVANTA, REGIVANTA, OPERON CRM)
 
-**Repository:** `thefsts/arma-api-hub`
-**Lane:** Phase 9 — Chat 3 (portfolio mapping and Resend integration handoff)
-**PR:** #15 — `phase9/chat3-resend-webhook` → `phase9/final-api-hub-convergence` (DRAFT, not merged)
-**Issue:** #14 — Shared Resend delivery webhook receiver for QUALIVANTA, REGIVANTA and OPERON CRM
-**Status:** Implementation complete and verified against synthetic DEVELOPMENT fixtures.
-**Live activation: NOT PERFORMED.** No Resend dashboard webhook was registered, no
-production deployment was made, no production payload was sent to development,
-and no real email was sent.
-
-This document is the **final handoff** for the Resend receiver. It restates the
-exact delivered contract so that the three consumer products (QUALIVANTA,
-REGIVANTA, OPERON CRM), the convergence steward (Chat 1), the contract lane
-(Chat 2) and the QA lane (Chat 4) can consume PR #15 without re-implementing it.
-It does not duplicate the implementation, and it does not activate anything.
+**Document ID:** `FSTS-RESEND-CONSUMER-HANDOFF`
+**Record version:** `2.0.0` (supersedes `1.0.0`, the PR #15 handoff, on the same branch)
+**Lane:** Phase 9 — Chat 3 — P0 Product Integrations
+**Owner:** FSTS Platform / Chat 3 (AI #3)
+**Branch:** `phase9/chat3-portfolio-inventory` (PR #18, draft, do not merge)
+**Receiver implementation:** PR #10 @ `b0920cb8c7ea5576a843d48f56611b82cdff13ef` (commits `bdfd73b`, `4def718`, `2ee8dde`, `3f1d37d`)
+**Original PR #15 head:** `3774ebf3150fc439e5f87c8276ba81907bd0233f` (CI run 50741849604, pass)
+**Approved development environment:** Convex — ARMA / arma-api-hub / `merry-mockingbird-631`
 
 ---
 
-## 1. Exact references
+## 0. Status of this handoff
 
-| Item | Value |
+**The receiver is already in PR #10. This lane did not rebuild it, did not modify it, and did not re-implement any part of it.**
+
+Every file of PR #15 that carries Resend behaviour is **byte-identical** in PR #10 at `b0920cb`:
+
+| File | PR #15 `3774ebf` vs PR #10 `b0920cb` |
 | --- | --- |
-| Branch | `phase9/chat3-resend-webhook` |
-| PR | #15 (draft, base `phase9/final-api-hub-convergence`) |
-| Head SHA | `3774ebf3150fc439e5f87c8276ba81907bd0233f` |
-| Exact-head CI | run `50741849604` — success |
-| Owner setup report | PR #15 comment `issuecomment-7903573705` |
-| Convergence base merged | `origin/phase9/final-api-hub-convergence` @ `22f4deb` (merged cleanly, no overlap with Resend files) |
-| Commits | `55dec38` implementation · `e9af887` unit + convex tests · `cff444f` integration tests · `4cde6e6` docs + env + lint · `3774ebf` merge of convergence base |
+| `convex/resendWebhooks.ts` | identical |
+| `convex/resendVerifier.ts` | identical |
+| `convex/lib/resendVerification.ts` | identical |
+| `packages/contracts/src/resend.ts` | identical |
+| `tests/unit/resend-verification.test.ts` | identical |
+| `tests/convex/resend-webhooks.test.ts` | identical |
+| `tests/integration/resend-webhook-endpoint.test.ts` | identical |
+| `docs/integrations/RESEND-WEBHOOK.md` | identical |
+| `docs/runbooks/RESEND-WEBHOOK.md` | identical |
 
-Changed files (all on the PR #15 branch):
+The four remaining PR #15 files (`.env.example`, `convex/http.ts`, `convex/lib/returns.ts`, `convex/schema.ts`) differ because PR #10 integrated the same receiver into a boundary that had since evolved. PR #15 is therefore **superseded by PR #10**, not outstanding. See `docs/integration/LANE-CONSOLIDATION-LEDGER.md`.
 
-- `packages/contracts/src/resend.ts` — Resend contracts, exported from `@arma/contracts`
-- `convex/lib/resendVerification.ts` — pure verification/normalization helpers
-- `convex/resendVerifier.ts` — Node internal action for HMAC verification
-- `convex/resendWebhooks.ts` — ownership, acceptance, dedup, quarantine, forwarding
-- `convex/schema.ts`, `convex/lib/validators.ts`, `convex/lib/returns.ts` — 3 tables + validators
-- `convex/http.ts` — two HTTP routes
-- `convex/_generated/api.d.ts` — module declarations
-- `.env.example` — Resend environment template (placeholders only)
-- `docs/integrations/RESEND-WEBHOOK.md`, `docs/runbooks/RESEND-WEBHOOK.md`
-- `tests/unit/resend-verification.test.ts`, `tests/convex/resend-webhooks.test.ts`,
-  `tests/integration/resend-webhook-endpoint.test.ts`
+What this document adds is the **consumer side**: the three isolated product contracts, the five supported events, and the enforcement matrix that proves no duplicate processing and no unauthorized forwarding.
 
 ---
 
-## 2. Ownership registration contract
+## 1. The receiver contract as implemented (read-only summary)
 
-Routing is driven by **trusted provider-message ownership records**, never by
-webhook payload fields. The sender domain is only a consistency check against
-the ownership record; it is never treated as tenant or system authority.
+| Aspect | Value |
+| --- | --- |
+| Webhook route | `POST /v1/webhooks/resend` (`RESEND_WEBHOOK_PATH`) |
+| Ownership route | `POST /v1/webhooks/resend/ownership` (`RESEND_OWNERSHIP_REGISTRATION_PATH`) |
+| Receiver flag | `ARMA_RESEND_WEBHOOK_ENABLED === 'true'` (off by default) |
+| Forwarding flags | `ARMA_RESEND_FORWARDING_ENABLED === 'true'` **and** `API_HUB_OUTBOUND_DELIVERY_DISABLED !== 'true'` **and** `API_HUB_CONNECTOR_DELIVERY_DISABLED !== 'true'` |
+| Provider account binding | `ARMA_RESEND_SOURCE_ID` (the provider account/source the receiver is bound to) |
+| Signing secret | `RESEND_WEBHOOK_SECRET` (`whsec_…`), server-side only |
+| Ownership route auth | bearer `ARMA_RESEND_OWNERSHIP_AUTH_TOKEN`; boundary service `ARMA_RESEND_OWNERSHIP_SERVICE_ID` |
+| Deployment environment | `ARMA_ENVIRONMENT` ∈ `DEVELOPMENT` \| `PREVIEW` \| `PRODUCTION`; unbound ⇒ fail closed |
+| Signature | Svix headers; signed content `${svix-id}.${svix-timestamp}.${rawBody}`; base64-decode, HMAC-SHA256, `timingSafeEqual` over **all** `v1` candidates with no short-circuit; 300 s tolerance |
+| Bounds | body ≤ 65 536 bytes (`RESEND_MAX_BODY_BYTES`), signature header ≤ 4 096 chars |
+| Verification reasons | `OK`, `SECRET_UNCONFIGURED` (503), `SECRET_INVALID`, `SIGNATURE_INVALID`, `STALE_TIMESTAMP` (401) |
+| Dedup key | provider + `providerSourceId` + Svix event id, with the payload hash stored alongside |
+| Normalized event | `normalizedResendEventSchema`, `schemaVersion` `1.0.0` |
+| Non-claims | every stored row and every normalized event carries `complianceClaim: 'NONE'`, `certificationClaim: 'NONE'` |
+| Retention | events 90 days; quarantine 30 days |
 
-**Route:** `POST /v1/webhooks/resend/ownership`
+### 1.1 The five supported events
 
-**Authentication:** bearer `ARMA_RESEND_OWNERSHIP_AUTH_TOKEN` (compared
-constant-time) **plus** a delegated boundary service identity
-`ARMA_RESEND_OWNERSHIP_SERVICE_ID`. Unset token → `401`; unset boundary identity
-→ `503 BOUNDARY_IDENTITY_UNBOUND`.
+`RESEND_SUPPORTED_EVENT_TYPES` — exactly these five, no others:
 
-**Allow-listed fields** (`providerMessageOwnershipRegistrationSchema`):
-
-| Field | Required | Notes |
+| Resend event | `eventType` | Consumer meaning (consumer-owned) |
 | --- | --- | --- |
-| `providerSourceId` | yes | provider account/source identifier |
-| `providerMessageId` | yes | the Resend `email_id` from the existing send response |
-| `systemId` | yes | `QUALIVANTA` \| `REGIVANTA` \| `OPERON_CRM` |
-| `scope` | yes | `TENANT` \| `SYSTEM` |
-| `tenantId` | conditional | required for `TENANT` scope |
-| `environment` | yes | `DEVELOPMENT` \| `PREVIEW` \| `PRODUCTION` |
-| `serviceId` | yes | the product service that sent the email |
-| `messageRef` | yes | product-side message reference |
-| `correlationId` | yes | correlation identifier |
-| `causationId` | no | causation identifier |
-| `idempotencyKey` | yes | idempotent registration key |
-| `senderDomain` | yes | `qualivanta.tech` \| `regivanta.com` \| `operoncrm.com` |
-| `destinationEndpointId` | no | active, allow-listed `webhookEndpoints` row |
-| `expiresAt` | no | ownership expiry |
+| delivered | `email.delivered` | the provider reports the message reached the recipient domain. **Not** a compliance or quality verdict. |
+| bounced | `email.bounced` | the provider reports a permanent delivery failure. Consumer decides what that means for its own address book; the Hub never auto-suppresses or auto-resends. |
+| complained | `email.complained` | the recipient marked the message as spam. Consumer owns complaint handling. |
+| failed | `email.failed` | the provider reports a send/delivery failure. **A delivery failure is not an email send failure** — the consumer's own send record is authoritative for whether the send succeeded. |
+| delivery delayed | `email.delivery_delayed` | the provider reports a temporary delay. Out-of-order arrival is normal and must not regress a later `delivered`/`bounced` state. |
 
-**Validation performed by the boundary mutation:**
+Any other event type is rejected at the boundary (`INVALID_EVENT`, 400) and never stored.
 
-- The boundary service must own the declared `systemId` and `environment`
-  (`requireServiceDelegation`), and the tenant (for `TENANT` scope) must be
-  authorized for the service.
-- `senderDomain` must map to the declared `systemId`
-  (`RESEND_SENDER_DOMAIN_TO_SYSTEM`).
-- The service kill switch must not be engaged.
-- Any `destinationEndpointId` must be active, allow-listed, owned by the
-  service, and an allowed public HTTPS URL.
-- Unknown fields are rejected (`400 UNKNOWN_FIELD`); missing/invalid required
-  fields are rejected (`400 INVALID_FIELD`); collisions and forged mappings are
-  rejected (`409 OWNERSHIP_REJECTED`).
-
-**Durable record:** `providerMessageOwnership` table, indexed by `ownershipId`,
-`idempotencyKey`, `providerMessageId`, `serviceId`, `systemId`, `status`.
-Each row carries `complianceClaim: 'NONE'` and `certificationClaim: 'NONE'`.
-
-**Late ownership:** if a webhook arrives before its ownership record exists, the
-event is durably held as quarantine (`UNKNOWN_PROVIDER_MESSAGE`) and never fanned
-out or assigned a guessed tenant. When ownership is later registered, held
-events for that provider message are reconciled in a bounded pass
-(`MAX_RECONCILE_ROWS = 50`).
-
-**Revocation:** `revokeProviderMessageOwnership` sets status `REVOKED`; a
-subsequent webhook for that message is quarantined `OWNERSHIP_REVOKED`.
-Expired ownership is quarantined `OWNERSHIP_EXPIRED`.
-
----
-
-## 3. Signature verification contract
-
-Verification happens **before any parsing or dispatch**, against the original,
-unmodified request body.
-
-- **Headers:** `svix-id`, `svix-timestamp`, `svix-signature`. Missing → `401
-  MISSING_SIGNATURE_HEADERS`; malformed → `401 INVALID_SIGNATURE_HEADERS`.
-- **Signed content:** `${svix-id}.${svix-timestamp}.${rawBody}`.
-- **Secret:** `RESEND_WEBHOOK_SECRET` (`whsec_…`), read only by the Node internal
-  action `convex/resendVerifier.ts`. Unset → `503` (`SECRET_UNCONFIGURED`).
-- **Algorithm:** base64-decode the `whsec_` secret, HMAC-SHA256 over the signed
-  content, compare against **every** `v1` signature candidate with
-  `timingSafeEqual` and **no short-circuit**, so secret rotation (multiple
-  signatures in the header) is supported.
-- **Freshness:** timestamps older or newer than 300 seconds
-  (`RESEND_SIGNATURE_TOLERANCE_SECONDS = 300`) are rejected as stale.
-- **Fail-closed reasons:** `SECRET_UNCONFIGURED`, `STALE_TIMESTAMP`,
-  `SECRET_INVALID`, `SIGNATURE_INVALID`, `OK`.
-- **Bounds:** body ≤ 65 536 bytes (`RESEND_MAX_BODY_BYTES`), signature header ≤
-  4 096 chars. Oversize body → `413 PAYLOAD_TOO_LARGE`.
-- **No logging of secrets or raw email payloads.** Only a `payloadHash` is
-  returned by the verifier.
-
-The verifier is an **internal** Convex action; no public Convex RPC is added.
-
----
-
-## 4. Deduplication and replay protection
-
-Acceptance is a **single atomic Convex mutation** keyed by provider + provider
-source + Svix event id, with the payload hash stored alongside. A `200` is
-returned only after durable acceptance or an exact replay.
+### 1.2 Acceptance dispositions returned to the provider
 
 | Situation | HTTP | Result |
 | --- | --- | --- |
 | New verified event, ownership present | 200 | `ACCEPTED` |
 | Exact replay (same id, same hash) | 200 | `DUPLICATE` |
 | Same id, different body | 409 | `CONFLICT` + quarantine `CONFLICTING_PAYLOAD` |
-| No ownership yet | 202 | `HELD` (`UNKNOWN_PROVIDER_MESSAGE`) |
-| Revoked/expired ownership, domain/system/tenant/environment mismatch | 202 | `QUARANTINED` with reason |
+| No ownership record yet | 202 | `HELD` (`UNKNOWN_PROVIDER_MESSAGE`) |
+| Revoked / expired ownership, or domain / system / tenant / environment mismatch | 202 | `QUARANTINED` with the reason |
 
-Additional pinned properties:
+Quarantine reasons (closed set): `UNKNOWN_PROVIDER_MESSAGE`, `OWNERSHIP_REVOKED`, `OWNERSHIP_EXPIRED`, `ENVIRONMENT_MISMATCH`, `DOMAIN_MISMATCH`, `SYSTEM_MISMATCH`, `TENANT_MISMATCH`, `CONFLICTING_PAYLOAD`, `DESTINATION_NOT_ALLOWED`.
 
-- Legitimate **distinct** event ids for the same email (for example
-  per-recipient outcomes) are preserved as separate events.
-- **Out-of-order** delayed, delivered, complained and bounced events are all
-  accepted without regressing each other.
-- Concurrent duplicates resolve to one accepted row plus `DUPLICATE`.
-- The consumer owns local email-status semantics; a delivery failure is **not**
-  an email send failure and a webhook never triggers an automatic resend.
-- Quarantine reasons (12): `UNKNOWN_PROVIDER_MESSAGE`, `OWNERSHIP_REVOKED`,
-  `OWNERSHIP_EXPIRED`, `ENVIRONMENT_MISMATCH`, `DOMAIN_MISMATCH`,
-  `SYSTEM_MISMATCH`, `TENANT_MISMATCH`, `CONFLICTING_PAYLOAD`,
-  `DESTINATION_NOT_ALLOWED`, and the remaining bounded reasons in
-  `resendQuarantineReasonSchema`.
+### 1.3 Forwarding dispositions
+
+`NOT_ENQUEUED` (forwarding off), `ENQUEUED` (durable delivery queued), `HELD_NO_DESTINATION` (forwarding on but no usable destination), plus quarantine `DESTINATION_NOT_ALLOWED` for a refused destination. A destination must be an **active, allow-listed `webhookEndpoints` row bound to the owning service**, at an exact public HTTPS URL with no embedded credentials, no fragment, and no loopback/private/link-local host (`localhost`, `127.`, `10.`, `192.168.`, `169.254.`, `172.16`–`172.31`, `0.`, `::1`, `fc..`, `fe80:` are refused). There are no arbitrary redirects and no SSRF. Consumer databases are never accessed.
 
 ---
 
-## 5. Forwarding contract
+## 2. The seven enforcement requirements, mapped
 
-Forwarding is **off by default** and is independent of receive readiness: an
-event can be durably accepted with forwarding disabled.
-
-**Enablement requires all of:**
-
-- `ARMA_RESEND_WEBHOOK_ENABLED === 'true'`
-- `ARMA_RESEND_FORWARDING_ENABLED === 'true'`
-- `API_HUB_OUTBOUND_DELIVERY_DISABLED !== 'true'`
-- `API_HUB_CONNECTOR_DELIVERY_DISABLED !== 'true'`
-
-**Destination requirements:** each destination must be a `webhookEndpoints` row
-that is active, allow-listed, bound to the owning service, and an exact public
-HTTPS URL with no embedded credentials, no fragment and no private or loopback
-host (`isAllowedHttpsDestination` blocks `localhost`, `127.0.0.0/8`, `10/8`,
-`192.168/16`, `169.254/16`, `172.16–31/12`, `0/8`, `::1`, `fc00::/7`,
-`fe80::/10`). There are no arbitrary redirects and no SSRF.
-
-**Dispositions (`forwardStatus`):**
-
-| Situation | `forwardStatus` |
-| --- | --- |
-| Forwarding disabled | `NOT_ENQUEUED` |
-| Forwarding enabled, destination configured and allowed | `ENQUEUED` |
-| Forwarding enabled, no destination configured | `HELD_NO_DESTINATION` |
-| Destination not allow-listed / private | refused + quarantine `DESTINATION_NOT_ALLOWED` |
-
-Consumer databases are never accessed; if the consumer contract is unavailable
-the scoped event is held, not forwarded.
-
----
-
-## 6. Normalized event and non-claims
-
-Each accepted event stores a redacted, versioned (`1.0.0`) normalized JSON
-record (`normalizedResendEventSchema`): `schemaVersion`, `provider: 'RESEND'`,
-`providerEventId`, `providerMessageId`, `systemId`, `scope`, optional `tenantId`,
-`environment`, `serviceId`, `eventType`, `occurredAt`, `receivedAt`,
-`correlationId`, optional `causationId`, `idempotencyKey`, optional
-`recipientDomain`, `ownershipId`, and the explicit non-claims
-`complianceClaim: 'NONE'` and `certificationClaim: 'NONE'`.
-
-Subject, body, raw recipients, secrets and unrelated tenant data are **never**
-included. A transport outcome is never a compliance verdict.
-
-**Subscribed event types (exactly five):** `email.delivered`, `email.bounced`,
-`email.complained`, `email.failed`, `email.delivery_delayed`. Any other type is
-rejected with `400 INVALID_EVENT`.
-
-**Retention:** events 90 days, quarantine 30 days; `purgeExpiredResendWebhooks`
-purges only expired rows.
-
----
-
-## 7. Consumer contracts
-
-Each consumer registers ownership at send time and consumes the normalized event
-through its own local path. The Hub never reads a consumer database.
-
-### 7.1 QUALIVANTA (`qualivanta.tech`)
-
-- **Register ownership** from the existing send response in
-  `apps/platform/lib/providers/resend.ts`: take the provider `email_id` and call
-  `POST /v1/webhooks/resend/ownership` with `systemId: 'QUALIVANTA'`,
-  `senderDomain: 'qualivanta.tech'`, the service id and correlation/idempotency
-  identifiers.
-- **Consume** normalized events in `apps/platform/lib/notifications/webhook.ts`,
-  keyed by `providerEventId` + `providerMessageId`, and update local email
-  status only. Do not treat a delivery failure as a send failure and do not
-  auto-resend.
-
-### 7.2 REGIVANTA (`regivanta.com`)
-
-- **Preserve** `notificationDelivery` semantics and REGIVANTA's authoritative
-  operational and financial responsibilities (allocation, margin, profitability).
-- **Consume** normalized events without the API Hub recomputing allocation or
-  margin; the Hub exports transport facts only.
-- **Receiving-side acknowledgement:** see §8 (issue #22 coordination).
-
-### 7.3 OPERON CRM (`operoncrm.com`)
-
-- **Confirm** the provider-id-to-org mapping before live activation.
-- **Consume** normalized events in `crm-platform/apps/convex/convex/emailService.ts`
-  without the API Hub accessing its database.
-- Register ownership with `systemId: 'OPERON_CRM'`, `senderDomain:
-  'operoncrm.com'`.
-
-### 7.4 Cross-lane coordination
-
-- **Chat 1 (convergence steward):** coordinate the shared router/schema changes
-  and any telemetry event-kind extension; the Resend tables and routes must be
-  preserved through convergence.
-- **Chat 2 (contracts):** coordinate any contract change to
-  `packages/contracts/src/resend.ts`.
-- **Chat 4 (QA):** independent exact-head certification; no certification claim
-  is made by this lane.
-
----
-
-## 8. REGIVANTA receiving-side acknowledgement contract (issue #22)
-
-**Honest status:** issue #22 is **not** in `thefsts/arma-api-hub` (the only
-repository reachable with the API Hub delivery token). The PM tracker (issue
-#11 comment) records it as
-`https://github.com/thefsts/regivanta/issues/22`. `gh issue view 22 --repo
-thefsts/regivanta` and `gh api repos/thefsts/regivanta` both return **404 Not
-Found** — the token is scoped to `thefsts/arma-api-hub` only. This lane
-therefore **could not read or comment on issue #22**, and **did not invent a
-REGIVANTA endpoint or interface**.
-
-What the Hub side already implements for the receiving-side acknowledgement
-(durable operational delivery, PR #9) is the contract REGIVANTA must confirm:
-
-**Ack schema (`operationalExportAckSchema`, `packages/contracts/src/regivanta.ts`):**
-
-| Field | Meaning |
-| --- | --- |
-| `ackId` | opaque ack identifier |
-| `exportId` | the export being acknowledged |
-| `outboxId` | the durable outbox entry |
-| `idempotencyKey` | matches the export's idempotency key |
-| `acknowledgedBy` | receiving principal |
-| `ackReference` | receiver-side reference |
-| `acknowledgedAt` | timestamp |
-| `environment` | must match the export environment |
-| `correlationId` | must match the export correlation |
-| `replayDigest` | SHA-256 replay digest |
-| `complianceClaim` | literal `NONE` |
-| `certificationClaim` | literal `NONE` |
-
-**Ack result vocabulary:** `ACKNOWLEDGED`, `ALREADY_ACKNOWLEDGED`, `NOT_FOUND`,
-`CONFLICT`.
-
-**Ack semantics pinned by tests:**
-
-- One ack per `exportId`; replay with the same key and reference is
-  `ALREADY_ACKNOWLEDGED`; different content is `CONFLICT`.
-- An `UNCERTAIN` delivery attempt is retried with the **same** `idempotencyKey`
-  and `exportId`, so the receiver can deduplicate; it never produces a second
-  logical export or a second charge.
-- `payloadDigest` is the SHA-256 of the exact `payloadJson` string; the Hub
-  stores both and never recomputes the digest.
-- Scoped auth: a producer or reader for another service is rejected
-  (`FORBIDDEN`).
-
-**What REGIVANTA must confirm under issue #22 (to be relayed by the PM, since
-this lane cannot post there):**
-
-1. The receiving endpoint URL and transport (HTTPS, allow-listed).
-2. The credential reference (reference only, never secret material) and the
-   REGIVANTA-side principal that will acknowledge.
-3. That REGIVANTA will return the `operationalExportAckSchema` shape and use the
-   ack result vocabulary above.
-4. Its dedupe key (the Hub sends the same `idempotencyKey` + `exportId` on
-   retry).
-5. Its retention and reconciliation window.
-6. That REGIVANTA will not assert compliance or certification and will not
-   expect the Hub to compute allocation or margin.
-7. For Resend specifically: the receiving-side ack for a forwarded Resend event
-   is the HTTP `2xx` from the destination endpoint; the Hub records
-   `deliveryId` and `forwardStatus`. REGIVANTA should confirm it will treat a
-   forwarded event idempotently on `providerEventId` + `providerMessageId`.
-
-This is a **request for confirmation**, not an activated interface.
-
----
-
-## 9. Environment and activation gates
-
-| Variable | Purpose | Default |
+| Requirement | Mechanism in the receiver (PR #10) | Evidence |
 | --- | --- | --- |
-| `RESEND_WEBHOOK_SECRET` | Svix signing secret (`whsec_…`), Node verifier only | unset → fail closed |
-| `ARMA_ENVIRONMENT` | `DEVELOPMENT` \| `PREVIEW` \| `PRODUCTION` | unset → `ENVIRONMENT_UNBOUND` |
-| `ARMA_RESEND_WEBHOOK_ENABLED` | master receiver flag | `false` |
-| `ARMA_RESEND_FORWARDING_ENABLED` | outbound forwarding readiness | `false` |
-| `ARMA_RESEND_SOURCE_ID` | provider account/source id | unset → `SOURCE_UNBOUND` |
-| `ARMA_RESEND_OWNERSHIP_AUTH_TOKEN` | bearer for ownership route | unset → fail closed |
-| `ARMA_RESEND_OWNERSHIP_SERVICE_ID` | delegated boundary principal | unset → `BOUNDARY_IDENTITY_UNBOUND` |
+| Durable deduplication | single atomic Convex mutation keyed by provider + `providerSourceId` + Svix event id with the payload hash stored alongside; exact replay ⇒ `DUPLICATE` 200, differing body ⇒ `CONFLICT` 409 | `tests/convex/resend-webhooks.test.ts` (replay, conflict, concurrent duplicates, per-recipient ids, out-of-order) |
+| Source-account binding | `ARMA_RESEND_SOURCE_ID` is the receiver's provider account; the ownership record stores `providerSourceId`; lookup is `(providerSourceId, providerMessageId)` | `convex/resendWebhooks.ts` `findOwnership`; integration tests |
+| Trusted ownership resolution | routing authority is the `providerMessageOwnership` table — **never** a webhook payload field; no ownership ⇒ `HELD`, never a guessed tenant | `acceptEventInternal` step 3 |
+| Destination allow-listing | `webhookEndpoints` must be active, allow-listed, service-bound and an allowed public HTTPS URL; `isAllowedHttpsDestination` blocks loopback/private/link-local | `resolveForwarding`; unit + convex tests |
+| Authenticated delivery | Svix HMAC-SHA256 over `${svix-id}.${svix-timestamp}.${rawBody}`, `timingSafeEqual` over all `v1` candidates, 300 s tolerance, fail-closed reason set | `tests/unit/resend-verification.test.ts` (26), `tests/integration/resend-webhook-endpoint.test.ts` (17) |
+| Tenant isolation | `scope: TENANT` requires a `tenantId` the service is authorized for (`service.authorizedTenantIds`); `scope: SYSTEM` must not carry a tenant; the normalized event carries only the ownership's tenant; `recipientDomain` is the only recipient data | `performRegistration`, `acceptEventInternal` step 4 |
+| Retry-safe consumer acknowledgements | the receiver returns 200 only after **durable** acceptance or an exact replay, so a provider retry is safe; the normalized event carries the ownership's stable `idempotencyKey` and `providerEventId` for consumer-side dedup | `acceptVerifiedResendEvent`; integration tests |
 
-Ingress does **not** require `RESEND_API_KEY`. Forwarding additionally honors
-`API_HUB_OUTBOUND_DELIVERY_DISABLED` and `API_HUB_CONNECTOR_DELIVERY_DISABLED`.
+### 2.1 A sender domain alone must never establish ownership
 
-**Planned DEVELOPMENT URL:**
-`https://merry-mockingbird-631.convex.site/v1/webhooks/resend` — this is a
-**planned URL, not yet deployed or verified**. Confirm the actual HTTP Actions
-URL in the Convex deployment settings before registering it in the Resend
-dashboard. There is no production fallback.
+`resendSenderDomainSchema` is a closed enum of exactly three domains, and `RESEND_SENDER_DOMAIN_TO_SYSTEM` maps each to one system. That map is used **only** as a consistency check:
 
-**Activation still requires PM approval** for: live webhook registration in the
-Resend dashboard, any additional Resend source/account configuration, and any
-production deployment.
+- at registration, `systemForSenderDomain(senderDomain) !== systemId` ⇒ `VALIDATION_FAILED`;
+- at acceptance, a domain that does not match the ownership's recorded `senderDomain` ⇒ quarantine `DOMAIN_MISMATCH`; a domain whose system does not match the ownership's `systemId` ⇒ quarantine `SYSTEM_MISMATCH`.
+
+The domain never authorizes routing, never selects a tenant, and never substitutes for a `providerMessageOwnership` row. A webhook whose domain is correct but whose ownership record is absent is **held**, not routed.
 
 ---
 
-## 10. Test evidence
+## 3. Isolation between the three consumers
 
-| Suite | Tests | Scope |
-| --- | --- | --- |
-| `tests/unit/resend-verification.test.ts` | 26 | allowlists, sender/recipient extraction, Svix header parsing, freshness, signed content, payload validation, destination guard, body bounds |
-| `tests/convex/resend-webhooks.test.ts` | 29 | ownership registration, atomic acceptance, replay/conflict, concurrent duplicates, per-recipient and out-of-order events, all five event types, isolation and quarantine, reconciliation, forwarding dispositions, retention, non-claims |
-| `tests/integration/resend-webhook-endpoint.test.ts` | 17 | real `convex/http.ts` boundary via `t.fetch` with signed Svix requests: configuration guards, bad/stale signature, tampered body, malformed body, unsupported type, oversize, durable acceptance, dedup, conflict, held-then-reconciled, ownership authorization and validation |
+The three contracts are isolated by construction, not by convention:
 
-- Full `pnpm validate` on the head: exit 0 — format:check, lint, typecheck,
-  convex:guardrails, test (69 files passed / 1 skipped; 1320 tests passed /
-  4 skipped), build, secret:scan (clean, 438 tracked files), deps:check
-  (19 workspace packages clean; 3 moderate audit advisories, non-blocking at
-  `--audit-level high`).
-- Exact-head CI run `50741849604` — success.
-- All tests are **synthetic / in-process**; no live Resend call was made.
+| Isolation axis | How it is enforced |
+| --- | --- |
+| System | `resendSystemSchema` is a closed enum of `QUALIVANTA`, `REGIVANTA`, `OPERON_CRM`; the service must belong to the declared system (`service.systemId !== systemId` ⇒ `FORBIDDEN`) |
+| Domain | one domain per system; mismatch ⇒ `DOMAIN_MISMATCH` / `SYSTEM_MISMATCH` |
+| Tenant | tenant-scoped ownership requires an authorized tenant; the normalized event carries only that tenant |
+| Destination | a destination endpoint must be bound to the **same** service (`endpoint.serviceId !== serviceId` ⇒ `FORBIDDEN`) |
+| Service | the boundary is bound to `ARMA_RESEND_OWNERSHIP_SERVICE_ID`; the registering service must exist, be in the same environment, have its kill switch clear, and belong to the declared system |
+| Payload | the normalized event carries no subject, no body, no raw recipients, no secrets, no unrelated tenant data |
 
----
-
-## 11. Preservation
-
-- **Direct Assurance Bridge V1** (`fts-assurance-bridge/v1`, between QUALIVANTA
-  and REGIVANTA) is untouched. PR #15 changes no Assurance Bridge file and does
-  not route the bridge through the Hub.
-- **Existing email functionality** is untouched. The receiver is additive: it
-  consumes Resend delivery events and never sends, resends or blocks email.
-- **No new sandbox, database, paid service, live webhook activation, production
-  deployment or merge.**
+There is no shared consumer state, no cross-system fan-out, and no path by which one product's event can be delivered to another product's destination.
 
 ---
 
-## 12. Open items for PM approval
+## 4. Consumer contract A — QUALIVANTA (`qualivanta.tech`)
 
-1. Approve live webhook registration in the Resend dashboard for the five
-   subscribed event types, against the confirmed DEVELOPMENT HTTP Actions URL.
-2. Relay the REGIVANTA receiving-side acknowledgement contract (§8) to issue #22
-   (this lane cannot access `thefsts/regivanta`).
-3. Confirm QUALIVANTA and OPERON CRM consumer wiring (ownership registration
-   from the send response and event consumption).
-4. Approve any contract change to `packages/contracts/src/resend.ts` through
-   Chat 2, and preserve the Resend tables/routes through Chat 1 convergence.
-5. Direct Chat 4 to independently certify the exact PR #15 head.
+**System id:** `QUALIVANTA` · **Sender domain:** `qualivanta.tech` · **Service:** `svc-qualivanta-verification` (manifest routing identity) · **Manifest environments:** `PREVIEW`, `PRODUCTION`
+
+### 4.1 Existing email send flow
+
+QUALIVANTA already sends transactional email through Resend. The existing send path is recorded in the API Hub integration guide as `apps/platform/lib/providers/resend.ts`. **This lane cannot read that repository** (`thefsts/qualivanta` is outside the token scope), so the send flow is **not verified here**; the contract below is what the API Hub side requires of it.
+
+The existing send flow must remain the only sender. Nothing in the Hub sends email, retries a send, or changes a send decision.
+
+### 4.2 Provider message ownership registration
+
+Immediately after the existing send call returns its provider `email_id`, QUALIVANTA registers ownership — it does **not** change the send, and it does **not** block the send on registration:
+
+```
+POST /v1/webhooks/resend/ownership
+Authorization: Bearer <ARMA_RESEND_OWNERSHIP_AUTH_TOKEN>
+Content-Type: application/json
+```
+
+| Field | Value |
+| --- | --- |
+| `providerSourceId` | the Hub's provider-account reference (not a secret) |
+| `providerMessageId` | the Resend `email_id` returned by the send response |
+| `systemId` | `QUALIVANTA` |
+| `scope` | `TENANT` (with `tenantId`) or `SYSTEM` (without `tenantId`) |
+| `tenantId` | required for `TENANT`; must be in `service.authorizedTenantIds` |
+| `environment` | the service's environment (`DEVELOPMENT` only once a synthetic identity exists) |
+| `serviceId` | `svc-qualivanta-verification` |
+| `messageRef` | QUALIVANTA's own message reference |
+| `correlationId` | the correlation id of the send |
+| `causationId` | optional |
+| `idempotencyKey` | stable per message; a key may not be reused for a different message |
+| `senderDomain` | `qualivanta.tech` |
+| `destinationEndpointId` | optional; must be an active, allow-listed endpoint bound to the same service |
+| `expiresAt` | optional future timestamp |
+
+Registration returns `CREATED` or `EXISTING` (idempotent on the same key/message) and reconciles any held events for that provider message in a bounded pass (`MAX_RECONCILE_ROWS = 50`).
+
+### 4.3 Tenant mapping
+
+QUALIVANTA is the tenant authority for its own customers. The Hub does not infer a tenant: it accepts a `tenantId` only when the service is authorized for it, and it stores that tenant on the ownership record. A `SYSTEM`-scoped binding is permitted only when the message genuinely is not tenant-specific. A tenant mismatch at acceptance is quarantined, never re-assigned.
+
+### 4.4 Normalized event consumer
+
+The consumer path is recorded as `apps/platform/lib/notifications/webhook.ts`. QUALIVANTA must:
+
+1. verify the delivery is the Hub's authenticated delivery (not a raw Resend webhook);
+2. dedupe on `providerEventId` **and** `idempotencyKey`;
+3. treat `eventType` as an observation about the provider, never as a quality or compliance conclusion;
+4. apply its own local email-status semantics, keeping `email.failed` distinct from a send failure;
+5. acknowledge idempotently — a redelivery of an already-processed `providerEventId` is acknowledged, not re-applied.
+
+### 4.5 Preservation
+
+QUALIVANTA remains the QA-evidence authority and the release-assurance owner (`GOLD` is release assurance). The direct QUALIVANTA ↔ REGIVANTA Assurance Bridge V1 (`fts-assurance-bridge/v1`, owner `REGIVANTA_AI_2`) is **not** replaced, not called, and not re-implemented by this integration.
+
+---
+
+## 5. Consumer contract B — REGIVANTA (`regivanta.com`)
+
+**System id:** `REGIVANTA` · **Sender domain:** `regivanta.com` · **Service:** `svc-regivanta-operations` · **Manifest environments:** `PREVIEW`, `PRODUCTION`
+
+### 5.1 Existing email send flow
+
+REGIVANTA sends its own notification email through Resend. Its existing delivery semantics are recorded under `notificationDelivery` and must be **preserved exactly**. This lane cannot read `thefsts/regivanta` (outside token scope), so the send flow is **not verified here**.
+
+### 5.2 Provider message ownership registration
+
+Identical route, auth and field set as §4.2, with `systemId: REGIVANTA`, `serviceId: svc-regivanta-operations`, `senderDomain: regivanta.com`. Registration is additive: it records who owns the provider message; it does not change REGIVANTA's send.
+
+### 5.3 Tenant mapping
+
+REGIVANTA is the tenant authority for its own customers. Same rule as §4.3: tenant-scoped binding requires an authorized tenant; the Hub never guesses a tenant from the payload.
+
+### 5.4 Normalized event consumer
+
+REGIVANTA consumes the same `normalizedResendEventSchema` v1.0.0. It must preserve `notificationDelivery` semantics, dedupe on `providerEventId` + `idempotencyKey`, and acknowledge idempotently. **The Hub does not recompute allocation, margin or profitability from a delivery event.** A delivery outcome is an operational signal, never a financial record.
+
+### 5.5 Preservation of REGIVANTA ownership
+
+REGIVANTA owns incident lifecycle, WorkOps, Aegis, risk, drift and financial governance. The Hub exports signals and owns the transport evidence that it emitted them. See `docs/integrations/REGIVANTA-RECEIVING-CONTRACT.md` for the full reconciliation against the receiving-side contract.
+
+---
+
+## 6. Consumer contract C — OPERON CRM (`operoncrm.com`)
+
+**System id:** `OPERON_CRM` · **Sender domain:** `operoncrm.com` · **Service:** not yet registered in this repository (no manifest) · **Environments:** none declared
+
+### 6.1 Existing email send flow
+
+OPERON CRM sends its own email through Resend; the consumer path is recorded as `crm-platform/apps/convex/convex/emailService.ts`. This lane cannot read the OPERON CRM repository, so the send flow is **not verified here**.
+
+### 6.2 Provider message ownership registration
+
+Identical route, auth and field set as §4.2, with `systemId: OPERON_CRM`, `senderDomain: operoncrm.com`. Two things are **outstanding on the OPERON CRM side** before registration can succeed:
+
+1. **Service identity.** The Hub requires a registered `services` row in the same environment, belonging to the `OPERON_CRM` system, with the kill switch clear. OPERON CRM has no manifest and no routing identity in this repository, so no such service exists yet. This is a governed-onboarding prerequisite, not a Resend-specific gap.
+2. **Provider-id-to-org mapping.** OPERON CRM must map its own organization/tenant to the `tenantId` it registers. The Hub will not derive an org from the Resend payload, and will not access the OPERON CRM database.
+
+### 6.3 Tenant mapping
+
+Same rule as §4.3. OPERON CRM's organization id is the tenant authority; the Hub accepts it only when the service is authorized for it.
+
+### 6.4 Normalized event consumer
+
+OPERON CRM consumes the same `normalizedResendEventSchema` v1.0.0 in `crm-platform/apps/convex/convex/emailService.ts`: dedupe on `providerEventId` + `idempotencyKey`, apply its own email-status semantics, acknowledge idempotently. The Hub never accesses the OPERON CRM database.
+
+---
+
+## 7. What is verified, and how
+
+| Claim | Evidence class |
+| --- | --- |
+| Receiver routes, signature verification, dedup, ownership, forwarding, retention | **in-process** — `tests/convex/resend-webhooks.test.ts` (29) and `tests/unit/resend-verification.test.ts` (26) |
+| Signed HTTP boundary, config guards, 200/202/400/401/409/413 responses | **in-process HTTP** — `tests/integration/resend-webhook-endpoint.test.ts` (17) driving `convex/http.ts` via `t.fetch` with signed Svix requests |
+| PR #10 exact-head CI | **CI** — run `51164067726`, success |
+| PR #15 exact-head CI | **CI** — run `50741849604`, success |
+| Product-side send flow, ownership registration call site, tenant mapping, consumer handler | **NOT VERIFIED** — product repositories are outside this lane's token scope; the file paths are recorded from the integration guide and the PM directive |
+| Live Resend delivery, live webhook activation | **NOT DONE** — no activation, no real email sent |
+
+---
+
+## 8. What this lane did NOT do
+
+- Did **not** rebuild, modify or duplicate the receiver in PR #10.
+- Did **not** send a real email, activate Resend, or enable `ARMA_RESEND_WEBHOOK_ENABLED` / `ARMA_RESEND_FORWARDING_ENABLED`.
+- Did **not** create a manifest, service identity or destination endpoint for OPERON CRM.
+- Did **not** change any product repository.
+- Did **not** replace the direct QUALIVANTA ↔ REGIVANTA Assurance Bridge V1.
+- Did **not** change existing email functionality in any product.
+
+---
+
+## 9. Cross-chat dependencies
+
+- **Chat 1:** shared router/schema ownership — the receiver lives in `convex/http.ts` and `convex/schema.ts`; any further change to those files is Chat 1's to integrate.
+- **Chat 2:** contract ownership — `packages/contracts/src/resend.ts` and the synthetic QUALIVANTA `DEVELOPMENT` identity (outstanding).
+- **QUALIVANTA lane** (`chat7/third-party-services-provider-integrations`): implement the ownership call in `apps/platform/lib/providers/resend.ts` and the consumer in `apps/platform/lib/notifications/webhook.ts`.
+- **REGIVANTA lane:** preserve `notificationDelivery`; implement the consumer; confirm the receiving-side contract (issue #22).
+- **OPERON CRM lane:** confirm the provider-id-to-org mapping and the service identity, then implement the consumer in `crm-platform/apps/convex/convex/emailService.ts`.
+- **PM:** approval required for any additional Resend source/account configuration or live webhook activation.
