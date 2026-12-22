@@ -220,18 +220,45 @@ const coreTransport = createCoreServiceTransport({
 
 ### Precise invoker interface (Chat 1 wires this in the Hub's Core dispatcher)
 
+> **Reconciled 2026-12-22.** This block previously omitted
+> `originatingServiceIdentityId` and `tenantId` and did not mention
+> `approvedOriginatingIdentities`. It now matches
+> `packages/compliance-core-client/src/core-transport.ts` verbatim, and the
+> authoritative record of the whole invocation contract is
+> `contracts/compliance-core/core-invocation-contract.json`.
+
 ```ts
-export interface CoreInvocationRequest {
-  readonly kind: 'invoke' | 'health' | 'readiness' | 'describe' | 'contract';
+export interface CoreInvocationBase {
   readonly entrypoint: string;              // must equal the declared entrypoint
+  /**
+   * The HUB's own authenticated principal on the Hub->Core hop
+   * (CoreEndpointContract.serviceIdentityId). The Core authorizes THIS identity.
+   */
   readonly serviceIdentityId: string;
-  readonly credentialReference: string;
+  /**
+   * The ORIGINATING signed service identity (GovernedRequest.serviceIdentityId).
+   * Audit/attribution metadata only — never the Hub's principal. Present on
+   * `invoke`; absent on health/readiness probes.
+   */
+  readonly originatingServiceIdentityId?: string;
+  /** Tenant of the originating request (audit linkage). */
+  readonly tenantId?: string;
+  readonly credentialReference: string;    // opaque name, resolved out-of-band
   readonly correlationId: string;
   readonly requestId: string;
-  // present for kind === 'invoke':
-  readonly signed?: GovernedRequest;
-  readonly governedBody?: string;
 }
+
+export interface CoreInvokeRequest extends CoreInvocationBase {
+  readonly kind: 'invoke';
+  readonly signed: GovernedRequest;
+  readonly governedBody: string;
+}
+
+export interface CoreProbeRequest extends CoreInvocationBase {
+  readonly kind: 'health' | 'readiness';
+}
+
+export type CoreInvocationRequest = CoreInvokeRequest | CoreProbeRequest;
 
 export type CoreInvocationOutcome =
   | { readonly ok: true; readonly body: string }
@@ -240,7 +267,23 @@ export type CoreInvocationOutcome =
 export type CoreServiceInvoker = (
   request: CoreInvocationRequest,
 ) => Promise<CoreInvocationOutcome>;
+
+/** Approved originating identity bound to the tenants it may act for. */
+export interface CoreOriginatingBinding {
+  readonly serviceIdentityId: string;
+  readonly tenantIds: readonly string[];
+}
 ```
+
+**Originating identity binding.** `CoreServiceTransportConfig.approvedOriginatingIdentities`
+is trusted configuration, never a caller assertion. When provided, the
+envelope's `serviceIdentityId` must match an approved binding AND its `tenantId`
+must be in that binding's `tenantIds`, or the request is rejected before
+dispatch (`AUTHENTICATION_FAILED` / `TENANT_DENIED`). When omitted, the transport
+accepts only `endpoint.serviceIdentityId` as the originating identity
+(single-identity, backwards-compatible mode). A malformed binding throws
+`CORE_ORIGINATING_BINDING_INVALID` at construction. The Hub always presents its
+own principal to the Core regardless of the originating identity.
 
 ### Key guarantees (server-side; Chat 1's awareness)
 
@@ -290,6 +333,7 @@ test-only synthetic and safe to commit.
 | --- | --- | --- | --- |
 | `signed-receipt.accepted.json` | `SIGNED_RECEIPT` | `ACCEPTED` | request `req-fixture-00000001`, correlation `corr-fixture-0000001`, body `{"reference":"ref-fixture-0001"}` |
 | `signed-receipt.rejected.json` | `SIGNED_RECEIPT` | `REJECTED` (`POLICY_DENIED`) | same binding |
+| `signed-receipt.duplicate.json` | `SIGNED_RECEIPT` | `DUPLICATE` (`accepted: true`) | same binding |
 
 Verification material (from `fixture-manifest.json` → `verification`):
 `issuer: arma-api-hub`, `keyId: fixture-key-0001`, `secret:
@@ -315,6 +359,36 @@ pair; a Core receipt verified with Hub material must fail (covered by test).
 `core-health.available.json`, `core-readiness.ready.json`,
 `core-readiness.not-ready.json` all carry `checkedAt: "1700000000000"` so the
 freshness validation can be exercised deterministically.
+
+### 4.4 API Hub → FSTS AI Hub pair (SYNTHETIC issuer `aihub-synthetic-fixture`)
+
+| Fixture | Kind | Status | Binding |
+| --- | --- | --- | --- |
+| `aihub-receipt.accepted.json` | `AIHUB_SIGNED_RECEIPT` | `ACCEPTED` | request `req-aihub-fixture-00001`, correlation `corr-aihub-fixture-0001`, body `{"operation":"aihub.fixture.ping","subject":"SYNTH-AIHUB-FIXTURE"}` |
+| `aihub-receipt.duplicate.json` | `AIHUB_SIGNED_RECEIPT` | `DUPLICATE` (`accepted: true`) | same binding |
+| `aihub-receipt.rejected.json` | `AIHUB_SIGNED_RECEIPT` | `REJECTED` (`POLICY_DENIED`) | same binding |
+| `aihub-cost-reference.json` | `AIHUB_COST_REFERENCE` | — | `aiExecutionCostReferenceSchema`, no monetary amount |
+
+**The AI Hub issuer/key material is SYNTHETIC TEST-ONLY.** The real AI Hub
+issuer id, key id and rotation procedure are unconfirmed and are a
+receiving-side blocker (`thefsts/fsts-ai-hub#10`). See
+`contracts/ai-hub/ai-hub-connector-contract.json`.
+
+### 4.5 Compatibility fixtures (must be rejected fail-closed)
+
+Under `fixtures/v1.0.0/compatibility/`, listed in
+`fixture-manifest.json` → `compatibilityFixtures`:
+
+| Fixture | Kind | Expected |
+| --- | --- | --- |
+| `unsupported-receipt-schema-version.json` | `SIGNED_RECEIPT` | `RECEIPT_SCHEMA_VERSION_UNSUPPORTED` |
+| `unsupported-manifest-contract-version.json` | `GOVERNED_MANIFEST` | `CONFIG_INVALID` |
+| `unsupported-manifest-api-version.json` | `GOVERNED_MANIFEST` | `CONFIG_INVALID` |
+| `unsupported-manifest-core-version.json` | `GOVERNED_MANIFEST` | `CONFIG_INVALID` |
+
+`verifySignedReceipt` now enforces `receipt.schemaVersion === '1.0.0'`; an
+otherwise valid receipt declaring an unsupported schemaVersion fails closed with
+`RECEIPT_SCHEMA_VERSION_UNSUPPORTED` (no silent downgrade).
 
 ---
 

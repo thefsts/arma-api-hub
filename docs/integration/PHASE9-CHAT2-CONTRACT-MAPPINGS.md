@@ -56,8 +56,26 @@ Source: `contracts/governed-product/denial-mapping.json`.
 - **Binding:** tenant, system, service identity (`serviceIdentityId`),
   environment (`environment`), and a credential **reference** (never secret
   material) are all bound on `CoreEndpointContract` and validated fail-closed.
+- **Two distinct identities (reconciled 2026-12-22):** the Hub always
+  authenticates to Core as its own principal `endpoint.serviceIdentityId`
+  (`CoreInvocationBase.serviceIdentityId`). The originating signed identity
+  (`GovernedRequest.serviceIdentityId`) travels separately as
+  `originatingServiceIdentityId` (+ `tenantId`) for audit/attribution.
+  `CoreServiceTransportConfig.approvedOriginatingIdentities`
+  (`{ serviceIdentityId, tenantIds }[]`, trusted configuration) bounds which
+  originating identities/tenants may relay: unapproved identity →
+  `AUTHENTICATION_FAILED`, unapproved tenant → `TENANT_DENIED`, malformed
+  binding → `CORE_ORIGINATING_BINDING_INVALID`. Omitted → legacy single-identity
+  mode (signed identity must equal `endpoint.serviceIdentityId`).
+- **Credential resolution:** the transport passes only the opaque
+  `credentialReference` to the invoker; the secret is resolved out-of-band by
+  the invoker owner and never stored, logged or committed.
 - **No Core DB access:** the Hub never opens a Convex DB connection; a
   `CoreServiceInvoker` is injected by whoever owns the confirmed transport.
+- **Reconciled record:** `contracts/compliance-core/core-invocation-contract.json`
+  is the authoritative projection of this contract (surface, authentication,
+  credential resolution, tenant/environment isolation, receipt signing, version
+  compatibility, registry counts, receiving-side blockers).
 - **No invented HTTP endpoints:** HTTP paths are only accepted for an explicitly
   confirmed `HTTP_GATEWAY` surface.
 - **Compliance decisions preserved:** the transport never manufactures a
@@ -69,13 +87,21 @@ Source: `contracts/governed-product/denial-mapping.json`.
 `verifySignedReceipt` / `buildSignedReceipt` / `computeReceiptHash`
 (`packages/compliance-core-client/src/core-transport.ts`).
 
-Verification checks, in order: receipt well-formedness → issuer trust → key
-trust → request-id binding → correlation binding → body-hash binding → receipt
-hash → signature → status consistency → freshness. Failure reasons:
-`RECEIPT_MALFORMED`, `RECEIPT_ISSUER_UNTRUSTED`, `RECEIPT_KEY_UNTRUSTED`,
-`RECEIPT_REQUEST_BINDING_MISMATCH`, `RECEIPT_CORRELATION_MISMATCH`,
-`RECEIPT_BODY_HASH_MISMATCH`, `RECEIPT_HASH_MISMATCH`,
-`RECEIPT_SIGNATURE_INVALID`, `RECEIPT_STATUS_INCONSISTENT`, `RECEIPT_STALE`.
+Verification checks, in order: receipt well-formedness → **schemaVersion
+compatibility** → issuer trust → key trust → request-id binding → correlation
+binding → body-hash binding → receipt hash → signature → status consistency
+→ freshness. Failure reasons: `RECEIPT_MALFORMED`,
+`RECEIPT_SCHEMA_VERSION_UNSUPPORTED`, `RECEIPT_ISSUER_UNTRUSTED`,
+`RECEIPT_KEY_UNTRUSTED`, `RECEIPT_REQUEST_BINDING_MISMATCH`,
+`RECEIPT_CORRELATION_MISMATCH`, `RECEIPT_BODY_HASH_MISMATCH`,
+`RECEIPT_HASH_MISMATCH`, `RECEIPT_SIGNATURE_INVALID`,
+`RECEIPT_STATUS_INCONSISTENT`, `RECEIPT_STALE`.
+
+**Version compatibility (added 2026-12-22):** `verifySignedReceipt` enforces
+`receipt.schemaVersion === '1.0.0'`. A correctly signed receipt declaring an
+unsupported schemaVersion fails closed with `RECEIPT_SCHEMA_VERSION_UNSUPPORTED`
+(no silent downgrade). Fixture:
+`fixtures/v1.0.0/compatibility/unsupported-receipt-schema-version.json`.
 
 `RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION = true`: `ACCEPTED` is acceptance for
 processing, never completed execution and never a compliance verdict.
@@ -85,7 +111,13 @@ processing, never completed execution and never a compliance verdict.
 `contracts/governed-product/fixtures/v1.0.0/**` — genuinely verifiable fixtures
 generated from the built package, with `fixture-manifest.json` carrying the
 verification material and request binding. Covered by
-`tests/integration/governed-product-fixtures.test.ts` (5 tests).
+`tests/integration/governed-product-fixtures.test.ts`.
+
+Fixture groups: Product→Hub (`signed-receipt.accepted|rejected|duplicate`),
+Hub→Core (`core-receipt.accepted|rejected`), Hub→AI Hub
+(`aihub-receipt.accepted|duplicate|rejected`, SYNTHETIC issuer),
+`aihub-cost-reference.json`, health/readiness, and
+`compatibility/**` (must-reject version fixtures).
 
 ### 1.6 AI Hub cost reference (no duplicate authoritative cost)
 
@@ -132,8 +164,21 @@ Hub's authoritative cost event; it never emits a second vendor charge. See
 - **Fixtures:** `contracts/governed-product/fixtures/v1.0.0/**` with
   `fixture-manifest.json` (verification material + request binding). Verify
   receipts with `verifySignedReceipt`; the accepted fixture verifies, the
-  rejected fixture verifies as `REJECTED` (`POLICY_DENIED`), a tampered receipt
+  rejected fixture verifies as `REJECTED` (`POLICY_DENIED`), the duplicate
+  fixture verifies as `DUPLICATE` with `accepted: true`, a tampered receipt
   yields `RECEIPT_BODY_HASH_MISMATCH`.
+- **Compatibility fixtures (must reject):** `fixtures/v1.0.0/compatibility/**`
+  listed under `compatibilityFixtures` in the manifest — an unsupported receipt
+  `schemaVersion` (`RECEIPT_SCHEMA_VERSION_UNSUPPORTED`) and three manifests
+  with unsupported `apiHubContractVersion` / `apiVersion` / `coreVersion`
+  (`CONFIG_INVALID`).
+- **Registry preservation:** `tests/integration/registry-preservation.test.ts`
+  pins 26 operations / 22 Core scopes / 8 Hub scopes / 11 governed actions,
+  19 routable / 7 unroutable, and asserts no unmapped operation is activated.
+- **Synthetic development identity:**
+  `contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json`
+  (DEVELOPMENT-only); the four production reference manifests still omit
+  `DEVELOPMENT` (asserted by test).
 - **Honesty invariants:** `PASS != COMPLIANT`, `HEALTHY != COMPLIANT`,
   `READY != CERTIFIED`, `ACCEPTED != COMPLETED`, `APPROVED != ACTIVE`,
   `RECEIVED != APPLIED`.

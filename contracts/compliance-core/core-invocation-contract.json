@@ -1,0 +1,173 @@
+{
+  "contractId": "FSTS-ARMA-API-HUB-CORE-INVOCATION",
+  "contractVersion": "1.0.0",
+  "referenceDate": "2026-12-22",
+  "recordStatus": "DERIVED_FROM_VENDORED_REGISTRY",
+  "authority": "COMPLIANCE_CORE",
+  "description": "Reconciled record of the APPROVED Hub -> Compliance Core invocation contract. Every field below is a projection of the vendored Core registry under contracts/compliance-core/core-handoff and the implemented adapter in packages/compliance-core-client/src/core-transport.ts. This file is NOT an authority: it invents no endpoint, no scope, no operation, no field and no new authority. Fields that still require receiving-side confirmation are listed under receivingSideBlockers.",
+  "sourceRegistry": "contracts/compliance-core/core-handoff",
+  "sourceAdapter": "packages/compliance-core-client/src/core-transport.ts",
+  "invocationSurface": {
+    "kind": "CONVEX_SERVICE_FUNCTION",
+    "httpEndpointsDeclared": false,
+    "declaredHttpPaths": [],
+    "sanctionedMechanism": "An injected CoreServiceInvoker performs the Convex service-function call. The transport never opens a Convex client or database connection; the invoker is wired by whoever owns the confirmed transport (Chat 1).",
+    "entrypoints": {
+      "invoke": "service.invokeComplianceService",
+      "describe": "service.describeComplianceService",
+      "contract": "service.getComplianceServiceContract",
+      "health": "service.complianceServiceHealth",
+      "readiness": "service.complianceServiceReadiness",
+      "registerContracts": "service.registerComplianceServiceContracts"
+    },
+    "entrypointRule": "Configured entrypoints must equal the declared Core entrypoints (CORE_ENTRYPOINT_NOT_PERMITTED). HTTP paths are only accepted for an explicitly confirmed HTTP_GATEWAY surface; no HTTP path is invented."
+  },
+  "serviceAuthentication": {
+    "hubPrincipal": "CoreEndpointContract.serviceIdentityId — the Hub's own authenticated principal presented to Core.",
+    "originatingIdentity": "GovernedRequest.serviceIdentityId — the signed service identity of the product that originated the request.",
+    "distinction": "The Hub always authenticates to Core as endpoint.serviceIdentityId. The originating signed identity travels as audit/attribution metadata (CoreInvocationRequest.originatingServiceIdentityId).",
+    "approvedBinding": "CoreServiceTransportConfig.approvedOriginatingIdentities: [{ serviceIdentityId, tenantIds[] }] — trusted configuration, never caller assertions.",
+    "unapprovedIdentity": "AUTHENTICATION_FAILED (TERMINAL, before dispatch).",
+    "unapprovedTenant": "TENANT_DENIED (TERMINAL, before dispatch).",
+    "malformedBinding": "CORE_ORIGINATING_BINDING_INVALID (thrown at construction).",
+    "legacySingleIdentityMode": "When approvedOriginatingIdentities is omitted, the signed identity must equal endpoint.serviceIdentityId (fail closed).",
+    "invokerReceives": [
+      "entrypoint",
+      "serviceIdentityId (Hub principal)",
+      "originatingServiceIdentityId",
+      "tenantId",
+      "credentialReference",
+      "correlationId",
+      "requestId"
+    ]
+  },
+  "credentialResolution": {
+    "stored": "credentialReference — an opaque NAME only. Secret material is rejected at validation (CREDENTIAL_REFERENCE_PATTERN).",
+    "resolution": "Out-of-band by the invoker owner (Core credentialReferences table + environment). The transport never resolves, stores, or logs the secret; it passes only the reference.",
+    "passedToInvoker": "credentialReference",
+    "expiredOrRevoked": "CREDENTIAL_EXPIRED / CREDENTIAL_REVOKED (Core-side, TERMINAL).",
+    "secretMaterialInGit": false
+  },
+  "tenantEnvironmentIsolation": {
+    "environments": ["DEVELOPMENT", "PREVIEW", "PRODUCTION"],
+    "envelopeEnvironmentMustEqualEndpoint": true,
+    "mismatch": "ENVIRONMENT_DENIED (TERMINAL, before dispatch).",
+    "tls": "A non-DEVELOPMENT endpoint must be https (CORE_ENDPOINT_TLS_REQUIRED).",
+    "redirects": "Rejected (redirect: manual; REDIRECT_DENIED).",
+    "canonicalDevelopmentDeployment": {
+      "name": "dusty-kookabura-339",
+      "reportedStatus": "NEVER_DEPLOYED",
+      "reportedBy": "PM transport convergence checkpoint 2026-12-22",
+      "liveInteroperabilityProven": false,
+      "note": "Receiving-side blocker: the canonical Core development deployment reports Never deployed, so no live Hub -> Core interoperability can be proven yet."
+    },
+    "hubDevelopmentDeployment": {
+      "name": "merry-mockingbird-631",
+      "convexVersion": "1.46.0",
+      "lastDeployment": "approximately 3 months before 2026-12-22",
+      "productionDeployed": false
+    }
+  },
+  "receiptSigning": {
+    "contract": "signedReceiptSchema + verifySignedReceipt / buildSignedReceipt / computeReceiptHash",
+    "algorithm": "HMAC-SHA256",
+    "issuer": "arma-compliance-core",
+    "keyId": "core-fixture-key-0001 (synthetic fixture material); live key provisioned out-of-band by Core",
+    "verificationOrder": [
+      "receipt well-formedness",
+      "issuer trust",
+      "key trust",
+      "request-id binding",
+      "correlation binding",
+      "body-hash binding",
+      "receipt hash",
+      "signature",
+      "status consistency",
+      "freshness"
+    ],
+    "trustedIssuerRequired": true,
+    "trustedKeyIdRequired": true,
+    "rotation": "Overlapping rotation so an in-flight receipt is never orphaned; untrusted issuer/key rejected (RECEIPT_ISSUER_UNTRUSTED / RECEIPT_KEY_UNTRUSTED).",
+    "statuses": ["ACCEPTED", "DUPLICATE", "REJECTED", "DEAD_LETTERED"],
+    "acceptanceIsNotCompletion": true,
+    "acceptanceIsNotVerdict": true,
+    "failureReasons": [
+      "RECEIPT_MALFORMED",
+      "RECEIPT_SCHEMA_VERSION_UNSUPPORTED",
+      "RECEIPT_ISSUER_UNTRUSTED",
+      "RECEIPT_KEY_UNTRUSTED",
+      "RECEIPT_REQUEST_BINDING_MISMATCH",
+      "RECEIPT_CORRELATION_MISMATCH",
+      "RECEIPT_BODY_HASH_MISMATCH",
+      "RECEIPT_HASH_MISMATCH",
+      "RECEIPT_SIGNATURE_INVALID",
+      "RECEIPT_STATUS_INCONSISTENT",
+      "RECEIPT_STALE"
+    ]
+  },
+  "versionCompatibility": {
+    "contractVersion": "1.0.0",
+    "apiVersion": "v1",
+    "supportedApiVersions": ["v1"],
+    "wireToCoreVersion": { "1.0.0": "v1", "1.1.0": "v1" },
+    "unsupported": "UNSUPPORTED_VERSION (fail closed; no silent downgrade or implicit upgrade).",
+    "contractVersionMismatch": "CORE_CONTRACT_VERSION_UNSUPPORTED",
+    "apiVersionMismatch": "CORE_API_VERSION_UNSUPPORTED"
+  },
+  "registry": {
+    "source": "contracts/compliance-core/core-handoff/registry/service/operation-registry.json",
+    "scopeSource": "contracts/compliance-core/core-handoff/registry/service/scope-registry.json",
+    "operations": 26,
+    "coreScopes": 22,
+    "hubScopes": 8,
+    "governedActions": 11,
+    "routable": 19,
+    "unroutable": [
+      "exception.request",
+      "exception.decide",
+      "remediation.create",
+      "remediation.action.record",
+      "remediation.close",
+      "remediation.reopen",
+      "readiness.snapshot.record"
+    ],
+    "unmappedOperationsActivated": false,
+    "note": "The 26-operation / 22-scope authoritative Core registry is preserved verbatim. The 7 unroutable operations have empty hubScopes and remain unroutable; no unmapped operation was activated."
+  },
+  "honestyInvariants": [
+    "PASS != COMPLIANT",
+    "IMPLEMENTED != CERTIFIED",
+    "READY != CERTIFIED",
+    "APPROVED != RELEASED",
+    "RELEASED != ADOPTED",
+    "RECEIVED != APPLIED",
+    "HEALTHY != COMPLIANT",
+    "ACCEPTED != COMPLETED"
+  ],
+  "receivingSideBlockers": [
+    {
+      "id": "CORE-46-DEPLOYMENT",
+      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Canonical Core development deployment dusty-kookabura-339 reports Never deployed. Approved existing deployment and the sanctioned service-function invocation mechanism must be confirmed by the Core PM before live interoperability can be proven."
+    },
+    {
+      "id": "CORE-46-AUTH-CONFIRM",
+      "owner": "Compliance Core PM",
+      "status": "BLOCKED",
+      "detail": "Confirm Core-side acceptance of the Hub principal + originatingServiceIdentityId/tenantId audit fields and the approvedOriginatingIdentities binding."
+    },
+    {
+      "id": "CORE-46-CREDENTIAL-RESOLUTION",
+      "owner": "Compliance Core PM",
+      "status": "BLOCKED",
+      "detail": "Confirm the credential-reference resolution mechanism (credentialReferences table + out-of-band secret) and rotation procedure."
+    },
+    {
+      "id": "CORE-46-RECEIPT-KEY",
+      "owner": "Compliance Core PM",
+      "status": "BLOCKED",
+      "detail": "Confirm the live Core receipt issuer, key id and overlapping rotation procedure (fixtures use synthetic material only)."
+    }
+  ]
+}

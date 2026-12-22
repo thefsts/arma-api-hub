@@ -436,6 +436,7 @@ export interface ReceiptBinding {
 
 export type ReceiptVerificationFailureReason =
   | 'RECEIPT_MALFORMED'
+  | 'RECEIPT_SCHEMA_VERSION_UNSUPPORTED'
   | 'RECEIPT_ISSUER_UNTRUSTED'
   | 'RECEIPT_KEY_UNTRUSTED'
   | 'RECEIPT_REQUEST_BINDING_MISMATCH'
@@ -543,6 +544,12 @@ export function verifySignedReceipt(
     return { ok: false, code: 'VALIDATION_FAILED', reason: 'RECEIPT_MALFORMED' };
   }
   const receipt = schemaResult.data;
+
+  // Version compatibility: a receipt that is well-formed but declares an
+  // unsupported schemaVersion is rejected fail-closed (no silent downgrade).
+  if (receipt.schemaVersion !== RECEIPT_SCHEMA_VERSION) {
+    return { ok: false, code: 'VALIDATION_FAILED', reason: 'RECEIPT_SCHEMA_VERSION_UNSUPPORTED' };
+  }
 
   if (receipt.issuer !== config.expectedIssuer) {
     return { ok: false, code: 'INTEGRITY_FAILED', reason: 'RECEIPT_ISSUER_UNTRUSTED' };

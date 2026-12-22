@@ -1,0 +1,207 @@
+{
+  "contractId": "FSTS-ARMA-API-HUB-AI-HUB-CONNECTOR",
+  "contractVersion": "1.0.0",
+  "referenceDate": "2026-12-22",
+  "recordStatus": "DERIVED_FROM_EXISTING_HUB_CONTRACTS",
+  "authority": "ARMA_API_HUB",
+  "counterpartIssue": "thefsts/fsts-ai-hub#10",
+  "description": "Reconciled record of the API Hub side of the API Hub <-> FSTS AI Hub connector contract. Every field below is a projection of contracts and code that already exist in arma-api-hub (packages/contracts/src/envelopes.ts, packages/contracts/src/cost.ts, packages/compliance-core-client/src/core-transport.ts, contracts/cost/apiHub.aiExecutionCostReference.example.json). This file invents no endpoint, no path, no scope, no issuer, no key and no authority. The AI Hub repository (issue #10) is NOT accessible from this lane, so every AI-Hub-side value is a REQUIREMENT listed under receivingSideBlockers, not a claim.",
+  "sourceContracts": [
+    "packages/contracts/src/envelopes.ts (serviceRequestEnvelopeSchema, signedReceiptSchema)",
+    "packages/contracts/src/cost.ts (aiExecutionCostReferenceSchema)",
+    "packages/compliance-core-client/src/core-transport.ts (verifySignedReceipt, ReceiptVerificationConfig, RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION)",
+    "contracts/cost/apiHub.aiExecutionCostReference.example.json",
+    "contracts/receipts/signed-receipt.example.json"
+  ],
+  "canonicalConnectorRequest": {
+    "envelopeSchema": "serviceRequestEnvelopeSchema",
+    "envelopeSource": "packages/contracts/src/envelopes.ts",
+    "note": "The canonical connector request is the EXISTING signed governed service-request envelope. No bespoke AI Hub protocol, no second envelope shape and no competing connector is introduced. Unknown fields are rejected (z.strictObject).",
+    "requiredFields": [
+      "schemaVersion",
+      "requestId",
+      "serviceId",
+      "keyId",
+      "timestamp",
+      "nonce",
+      "bodyHash",
+      "signature",
+      "correlation",
+      "routing",
+      "classification",
+      "operation"
+    ],
+    "optionalFields": ["idempotency", "tenant"],
+    "signature": {
+      "algorithm": "HMAC-SHA256",
+      "signedMaterial": "canonicalized envelope body excluding signature",
+      "keyIdIsReferenceOnly": true,
+      "secretMaterialInEnvelope": false
+    },
+    "bodyBinding": {
+      "bodyHash": "SHA-256 of the exact raw request body bytes",
+      "idempotency": "idempotency.key + idempotency.requestHash bound on mutating operations"
+    },
+    "routing": {
+      "source": "Hub service identity (declared in the Hub's own registration; never invented here)",
+      "destination": "AI Hub service identity (must be supplied by the AI Hub owner; never invented here)",
+      "httpPath": null,
+      "httpPathRule": "No HTTP path is declared by this contract. A concrete path/base URL/environment must be owner-confirmed in fsts-ai-hub#10 before the Hub will call it. No default path is assumed."
+    },
+    "operationNames": {
+      "declared": [],
+      "rule": "The Hub declares no AI Hub operation name. Operation names must be supplied by the AI Hub owner. The Hub fails closed on any unconfirmed operation."
+    }
+  },
+  "signedReceiptTrust": {
+    "receiptSchema": "signedReceiptSchema",
+    "verifier": "verifySignedReceipt (packages/compliance-core-client/src/core-transport.ts)",
+    "requiredFields": [
+      "schemaVersion",
+      "receiptId",
+      "subjectId",
+      "subjectType",
+      "status",
+      "accepted",
+      "receivedBodyHash",
+      "receiptHash",
+      "acceptedAt",
+      "issuer",
+      "signature",
+      "correlation"
+    ],
+    "optionalFields": ["reasonCode"],
+    "subjectTypeRequired": "SERVICE_REQUEST",
+    "subjectIdBinding": "receipt.subjectId must equal the requestId the Hub sent",
+    "correlationBinding": "receipt.correlation.correlationId must equal the Hub's correlationId",
+    "bodyHashBinding": "receipt.receivedBodyHash must equal SHA-256 of the exact body bytes the AI Hub received",
+    "hashAndSignature": {
+      "receiptHash": "SHA-256 of the canonical receipt body (all fields except receiptHash and signature)",
+      "signature": "HMAC-SHA256 over receiptHash using the shared verification secret"
+    },
+    "verificationOrder": [
+      "receipt well-formedness (strict schema)",
+      "issuer trust",
+      "key trust (expectedKeyId pinning)",
+      "request-id binding",
+      "correlation binding",
+      "body-hash binding",
+      "receipt hash",
+      "signature",
+      "status consistency",
+      "freshness"
+    ],
+    "failureReasons": [
+      "RECEIPT_MALFORMED",
+      "RECEIPT_SCHEMA_VERSION_UNSUPPORTED",
+      "RECEIPT_ISSUER_UNTRUSTED",
+      "RECEIPT_KEY_UNTRUSTED",
+      "RECEIPT_REQUEST_BINDING_MISMATCH",
+      "RECEIPT_CORRELATION_MISMATCH",
+      "RECEIPT_BODY_HASH_MISMATCH",
+      "RECEIPT_HASH_MISMATCH",
+      "RECEIPT_SIGNATURE_INVALID",
+      "RECEIPT_STATUS_INCONSISTENT",
+      "RECEIPT_STALE"
+    ],
+    "freshness": {
+      "maxAgeMs": 300000,
+      "futureSkewMs": 30000
+    },
+    "trustedIssuer": {
+      "value": null,
+      "status": "UNCONFIRMED",
+      "rule": "The AI Hub issuer id must be supplied by the AI Hub owner. The Hub will not accept an untrusted issuer (RECEIPT_ISSUER_UNTRUSTED)."
+    },
+    "trustedKey": {
+      "value": null,
+      "status": "UNCONFIRMED",
+      "rule": "The AI Hub receipt key id and rotation procedure must be supplied by the AI Hub owner. Rotation must overlap so an in-flight receipt is never orphaned. The Hub will not accept an untrusted key (RECEIPT_KEY_UNTRUSTED)."
+    },
+    "secretResolution": "Out-of-band only. Never committed, never logged, never carried in an envelope."
+  },
+  "acceptedVersusCompleted": {
+    "invariant": "RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION",
+    "acceptedStatuses": ["ACCEPTED", "DUPLICATE"],
+    "acceptedMeans": "The AI Hub accepted the delivery for processing and bound it to the request. It does NOT mean the work completed, executed successfully, or produced a compliance verdict.",
+    "duplicateMeans": "Idempotent replay: the AI Hub already accepted this idempotency key. accepted=true, no second side effect. The Hub treats DUPLICATE as accepted, never as a new execution.",
+    "rejectedStatuses": ["REJECTED", "DEAD_LETTERED"],
+    "rejectedMeans": "Terminal failure. accepted=false. A reasonCode is expected. The Hub does not retry a terminal rejection.",
+    "statusConsistencyRule": "ACCEPTED and DUPLICATE require accepted=true; REJECTED and DEAD_LETTERED require accepted=false. Any other combination is RECEIPT_STATUS_INCONSISTENT.",
+    "completionIsSeparate": "Completion / execution outcome is a distinct signal owned by the AI Hub (execution result / cost event). It is never inferred from a receipt. The Hub never reports ACCEPTED as COMPLETED.",
+    "honestyInvariants": [
+      "ACCEPTED != COMPLETED",
+      "RECEIVED != APPLIED",
+      "APPROVED != ACTIVE",
+      "PASS != COMPLIANT",
+      "IMPLEMENTED != CERTIFIED"
+    ]
+  },
+  "costEventReferences": {
+    "schema": "aiExecutionCostReferenceSchema",
+    "schemaSource": "packages/contracts/src/cost.ts",
+    "exampleFixture": "contracts/cost/apiHub.aiExecutionCostReference.example.json",
+    "direction": "FSTS_AI_HUB -> ARMA_API_HUB (reference); ARMA_API_HUB owns the authoritative external API / connector charge",
+    "requiredFields": [
+      "referenceId",
+      "apiHubCostEventId",
+      "aiExecutionId",
+      "agentId",
+      "workflowId",
+      "toolInvocationId",
+      "correlationId",
+      "causationId",
+      "idempotencyKey",
+      "sourceHub",
+      "schemaVersion",
+      "referencedAt"
+    ],
+    "sourceHubValue": "FSTS_AI_HUB",
+    "monetaryAmount": false,
+    "rule": "The AI Hub references an API Hub cost event by apiHubCostEventId. It carries NO monetary amount, never re-prices, and never emits a second authoritative vendor charge for the same call.",
+    "ownershipBoundary": {
+      "apiHubOwns": ["external API costs", "connector spend", "webhook cost", "vendor charges"],
+      "aiHubOwns": ["AI execution costs", "model/token accounting", "agent/workflow attribution"],
+      "regivantaOwns": ["allocation", "margin", "profitability", "company-wide budgets"]
+    }
+  },
+  "versionCompatibility": {
+    "contractVersion": "1.0.0",
+    "schemaVersion": "1.0.0",
+    "supportedApiVersions": ["1.0.0"],
+    "unsupportedVersionCode": "UNSUPPORTED_VERSION",
+    "rule": "An AI Hub request or receipt with an unsupported schemaVersion/apiVersion is rejected fail-closed. No silent downgrade."
+  },
+  "whatThisLaneDidNotDo": [
+    "Did not create a competing AI Hub connector.",
+    "Did not invent an AI Hub endpoint, path, scope, operation name, issuer, key or rotation procedure.",
+    "Did not duplicate AI model/provider routing or AI cost authority.",
+    "Did not activate any product, deploy, or spend."
+  ],
+  "receivingSideBlockers": [
+    {
+      "id": "AIHUB-10-CONNECTOR-CONTRACT",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Exact /v1/operations connector request/response shape, base URL, explicit paths, environment and apiVersion are not visible from arma-api-hub. No code is written against an unconfirmed shape."
+    },
+    {
+      "id": "AIHUB-10-ISSUER-KEY-ROTATION",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "AI Hub signed-receipt issuer id, key id and rotation procedure are unknown. The Hub fails closed on an untrusted issuer or key."
+    },
+    {
+      "id": "AIHUB-10-SERVICE-IDENTITY",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "The AI Hub service identity (routing.destination) and its envelope-verification method for the Hub's service identity are unconfirmed."
+    },
+    {
+      "id": "AIHUB-10-OPERATION-NAMES",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "AI Hub operation names for governed delivery are unconfirmed; the Hub declares none."
+    }
+  ]
+}

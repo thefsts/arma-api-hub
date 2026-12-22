@@ -58,6 +58,9 @@ This boundary is already encoded inside `arma-api-hub`:
 | `contracts/receipts/signed-receipt.example.json` | Signed acceptance receipt shape. | **Present.** |
 | `packages/compliance-core-client/src/core-transport.ts` | Shared signed-receipt verification primitives (`verifySignedReceipt`, `buildSignedReceipt`, `computeReceiptHash`). | **Present, tested.** |
 | `contracts/governed-product/fixtures/v1.0.0/**` | Versioned fixtures (signed receipts, health, readiness) for consumer systems. | **Present, tested.** |
+| `contracts/ai-hub/ai-hub-connector-contract.json` | Reconciled record of the API Hub side of the connector: canonical request format, receipt trust, accepted-vs-completed, cost references, receiving-side blockers. | **Present (derived).** |
+| `contracts/governed-product/fixtures/v1.0.0/aihub-receipt.{accepted,duplicate,rejected}.json` | SYNTHETIC AI Hub boundary receipts. | **Present, tested.** |
+| `contracts/governed-product/fixtures/v1.0.0/aihub-cost-reference.json` | AI Hub cost-event reference fixture (no monetary amount). | **Present, tested.** |
 
 **There is no `/v1/operations` connector in `arma-api-hub`.** The Hub's Phase 0
 HTTP surface declares only `GET /healthz`, `GET /readyz`, and `POST /v1/validate`
@@ -151,11 +154,39 @@ must be answered on the AI Hub side before any live integration.
 
 ---
 
-## 5. Blocked dependency
+## 5. Reconciled connector contract (API Hub side complete)
+
+`contracts/ai-hub/ai-hub-connector-contract.json` records, as a projection of
+contracts that already exist in this repo:
+
+- **Canonical connector request format** = the existing `serviceRequestEnvelopeSchema`
+  (signed governed envelope, 14 signed fields, HMAC-SHA256, body hash,
+  idempotency binding). No bespoke protocol and no second envelope shape.
+- **Signed receipt trust** = `signedReceiptSchema` + `verifySignedReceipt`
+  (issuer trust, key pinning, request/correlation/body-hash binding, receipt
+  hash, signature, status consistency, freshness, and `schemaVersion`
+  compatibility).
+- **Accepted-versus-completed semantics** = `RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION`;
+  `ACCEPTED` / `DUPLICATE` are acceptance for processing only (`accepted: true`),
+  `REJECTED` / `DEAD_LETTERED` are terminal (`accepted: false`). Completion is a
+  separate AI Hub signal and is never inferred from a receipt.
+- **Cost-event references** = `aiExecutionCostReferenceSchema` (no monetary
+  amount, `sourceHub: FSTS_AI_HUB`), referencing the API Hub's authoritative
+  cost event.
+
+Versioned fixtures for all of the above are committed under
+`contracts/governed-product/fixtures/v1.0.0/` (AI Hub receipts use a clearly
+labelled SYNTHETIC issuer/key, never an approved AI Hub identity).
+
+## 6. Blocked dependency
 
 **AI Hub issue #10 (`thefsts/fsts-ai-hub/issues/10`) is inaccessible from this
 lane.** The `/v1/operations` connector shape, the AI Hub service identity, its
-receipt issuer/key material, and its rotation procedure must be supplied by the
-AI Hub owner before live integration can be implemented. Until then the API Hub
+receipt issuer/key material, its operation names, and its rotation procedure
+must be supplied by the AI Hub owner before live integration can be implemented.
+These are recorded as `receivingSideBlockers` in
+`contracts/ai-hub/ai-hub-connector-contract.json`
+(`AIHUB-10-CONNECTOR-CONTRACT`, `AIHUB-10-ISSUER-KEY-ROTATION`,
+`AIHUB-10-SERVICE-IDENTITY`, `AIHUB-10-OPERATION-NAMES`). Until then the API Hub
 side is complete and tested against the shared contracts, and fails closed on
 any unconfirmed AI Hub endpoint or untrusted receipt.
