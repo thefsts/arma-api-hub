@@ -376,6 +376,11 @@ export default defineSchema({
     // Discriminator so a reader can never mistake the validation above for a
     // cryptographic verification. Only 'METADATA_ONLY' is ever written.
     verificationKind: v.optional(v.literal('METADATA_ONLY')),
+    // DEPRECATED (additive-compatibility only): the pre-convergence name of
+    // `metadataValidatedAt`. Retained so an existing row written before the
+    // rename still validates on deploy; no new code writes or reads it. Remove
+    // only after the deployment has been confirmed free of legacy rows.
+    verifiedAt: v.optional(v.number()),
   })
     .index('by_receiptId', ['receiptId'])
     .index('by_eventId', ['eventId'])

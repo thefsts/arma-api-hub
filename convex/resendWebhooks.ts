@@ -300,7 +300,7 @@ async function resolveForwarding(
     .withIndex('by_endpointId', (q) => q.eq('endpointId', endpointId))
     .first();
   const allowed =
-    endpoint !== undefined &&
+    endpoint !== null &&
     endpoint.active &&
     endpoint.allowListed &&
     endpoint.serviceId === ownership.serviceId &&
@@ -872,7 +872,7 @@ export const revokeProviderMessageOwnership = internalMutation({
     requireServiceBinding(authz, record.serviceId);
     requireEnvironment(authz, record.environment);
     if (record.status === 'REVOKED') {
-      return { ownershipId: record.ownershipId, status: 'REVOKED' };
+      return { ownershipId: record.ownershipId, status: 'REVOKED' as const };
     }
     await ctx.db.patch(record._id, { status: 'REVOKED' });
     await writeAuditEvent(ctx, {
@@ -889,7 +889,7 @@ export const revokeProviderMessageOwnership = internalMutation({
         status: 'REVOKED',
       },
     });
-    return { ownershipId: record.ownershipId, status: 'REVOKED' };
+    return { ownershipId: record.ownershipId, status: 'REVOKED' as const };
   },
 });
 

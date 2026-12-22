@@ -69,9 +69,23 @@ export async function seedAuthorization(t: TestConvex, seed: AuthorizationSeed):
   });
 }
 
-/** Build a `withIdentity` argument bound to the trusted issuer. */
+/**
+ * Build a `withIdentity` argument bound to the trusted issuer.
+ *
+ * The identity carries a second-factor `amr` claim by default so that governed
+ * administrative actions (which require MFA assurance) can be exercised by
+ * tests. Use `identityWithoutMfa` to prove the fail-closed negative case.
+ */
 export function identity(subject: string, issuer: string = TRUSTED_ISSUER) {
-  return { subject, issuer };
+  return { subject, issuer, amr: ['pwd', 'otp'] };
+}
+
+/**
+ * Build a `withIdentity` argument with NO second-factor claim. A password-only
+ * identity must never satisfy governed administrative authority.
+ */
+export function identityWithoutMfa(subject: string, issuer: string = TRUSTED_ISSUER) {
+  return { subject, issuer, amr: ['pwd'] };
 }
 
 /** A global FSTS owner/admin identity (the only cross-scope grant). */

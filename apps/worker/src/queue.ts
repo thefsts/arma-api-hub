@@ -38,6 +38,13 @@ export interface Queue<T = unknown> {
    * processor falls back to re-enqueueing the job with the advanced attempt.
    */
   reschedule?(job: Job<T>): Promise<void>;
+  /**
+   * Release an in-flight reservation without acknowledging or dead-lettering
+   * the job. Used only on the fallback retry path (a queue without
+   * `reschedule`) so the reservation does not leak and the job cannot be
+   * processed twice concurrently.
+   */
+  releaseReservation?(jobId: string): Promise<void>;
   ack(jobId: string): Promise<void>;
   /** Move a job to the dead-letter queue after exhausting attempts. */
   deadLetter(job: Job<T>, reason: string): Promise<void>;
@@ -68,12 +75,19 @@ export class InMemoryQueue<T = unknown> implements Queue<T> {
   private readonly quarantined: { job: Job<T>; reason: string }[] = [];
 
   async enqueue(job: Job<T>): Promise<void> {
+    // A job identity may exist at most once in the ready set. Re-enqueueing the
+    // same jobId (a retry transition) replaces the pending entry instead of
+    // creating a second copy that would be processed twice.
+    const existingIndex = this.ready.findIndex((pending) => pending.jobId === job.jobId);
+    if (existingIndex !== -1) this.ready.splice(existingIndex, 1);
     this.ready.push(job);
     this.ready.sort((a, b) => a.availableAt - b.availableAt);
   }
 
   async reserve(now: number): Promise<Job<T> | null> {
-    const index = this.ready.findIndex((job) => job.availableAt <= now);
+    const index = this.ready.findIndex(
+      (job) => job.availableAt <= now && !this.inFlight.has(job.jobId),
+    );
     if (index === -1) return null;
     const [job] = this.ready.splice(index, 1);
     if (!job) return null;
@@ -84,11 +98,17 @@ export class InMemoryQueue<T = unknown> implements Queue<T> {
   async reschedule(job: Job<T>): Promise<void> {
     // The reserved copy is replaced by the retried copy at the backoff instant.
     this.inFlight.delete(job.jobId);
+    const existingIndex = this.ready.findIndex((pending) => pending.jobId === job.jobId);
+    if (existingIndex !== -1) this.ready.splice(existingIndex, 1);
     this.ready.push(job);
     this.ready.sort((a, b) => a.availableAt - b.availableAt);
   }
 
   async ack(jobId: string): Promise<void> {
+    this.inFlight.delete(jobId);
+  }
+
+  async releaseReservation(jobId: string): Promise<void> {
     this.inFlight.delete(jobId);
   }
 
@@ -121,6 +141,11 @@ export class InMemoryQueue<T = unknown> implements Queue<T> {
 
   async size(): Promise<number> {
     return this.ready.length;
+  }
+
+  /** Number of reservations currently held (diagnostics / leak detection). */
+  inFlightCount(): number {
+    return this.inFlight.size;
   }
 
   deadLetterCount(): number {

@@ -48,7 +48,20 @@ export async function processJob<T>(
   handler: JobHandler<T>,
   now: number,
 ): Promise<ProcessResult> {
-  const outcome = await handler(job);
+  let outcome: JobOutcome;
+  try {
+    outcome = await handler(job);
+  } catch (error: unknown) {
+    // A handler that throws is an AMBIGUOUS outcome: the side effect may or
+    // may not have happened, so the job is never retried blindly and never
+    // silently dropped. It is quarantined for reconciliation, and the
+    // reservation is released by the queue transition below.
+    outcome = {
+      ok: false,
+      failureClass: 'AMBIGUOUS',
+      reason: error instanceof Error && error.message ? error.message : 'HANDLER_EXCEPTION',
+    };
+  }
 
   if (outcome.ok) {
     await queue.ack(job.jobId);
@@ -90,6 +103,9 @@ export async function processJob<T>(
     if (typeof queue.reschedule === 'function') {
       await queue.reschedule(retried);
     } else {
+      // Release the reservation BEFORE re-enqueueing so the job is never both
+      // in-flight and ready (which would allow duplicate processing).
+      await queue.releaseReservation?.(job.jobId);
       await queue.enqueue(retried);
     }
     return { status: 'RETRIED', nextAvailableAt };

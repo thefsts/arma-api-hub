@@ -40,6 +40,7 @@ import {
   type HealthCheck,
 } from '@arma/observability';
 import type { ApiHubConfig } from '@arma/config';
+import { InMemoryReplayGuard, type ReplayGuard } from './replay.js';
 import {
   DEFAULT_AUTHORITY_REGISTRY,
   buildSignedReceipt,
@@ -165,6 +166,11 @@ export interface BuildAppOptions {
    * \u2014 the Hub never accepts work it cannot cryptographically acknowledge.
    */
   readonly resolveAcceptanceReceiptSigner?: () => AcceptanceReceiptSigner | null;
+  /**
+   * Anti-replay nonce guard. Defaults to a bounded in-process guard; production
+   * injects a durable store behind the same interface.
+   */
+  readonly replayGuard?: ReplayGuard;
 }
 
 const DEFAULT_FRESHNESS_WINDOW_MS = 60_000;
@@ -193,6 +199,8 @@ function toGovernedFailureCode(rawCode: string): FailureCode {
     case 'SIGNATURE_BODY_HASH_INVALID':
     case 'SIGNATURE_SIGNATURE_MISMATCH':
       return 'AUTHENTICATION_FAILED';
+    case 'NONCE_REPLAYED':
+      return 'REPLAY_DENIED';
     case 'ENVELOPE_INVALID':
       return 'VALIDATION_FAILED';
     case 'ENVIRONMENT_MISMATCH':
@@ -236,6 +244,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     options.telemetry?.hubRoutingIdentity ?? `hub:${options.config.API_HUB_ENV}`;
   const freshnessWindowMs = options.telemetry?.freshnessWindowMs ?? DEFAULT_FRESHNESS_WINDOW_MS;
   const operatorToken = options.operatorToken ?? process.env['ARMA_OPERATOR_TOKEN'];
+  const replayGuard = options.replayGuard ?? new InMemoryReplayGuard();
   const durableOperations = options.durableOperations;
   const durability: OperationsDurability =
     durableOperations === undefined ? 'IN_PROCESS_NON_AUTHORITATIVE' : 'DURABLE';
@@ -465,6 +474,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       });
     };
 
+    // The signature metadata must reference the same key that resolved the
+    // secret. Otherwise a caller could present one key id in the envelope and
+    // claim another in the signature block.
+    if (envelope.signature.keyId !== envelope.keyId) {
+      log.warn('envelope.signature_key_mismatch', { requestId: envelope.requestId });
+      return fail(401, 'SIGNATURE_INVALID', 'AUTHENTICATION', false);
+    }
+
     const secret = options.resolveSecret?.(envelope.keyId) ?? null;
     if (!secret) {
       log.warn('envelope.unknown_key', { keyId: envelope.keyId, requestId: envelope.requestId });
@@ -488,6 +505,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         errorCode: verification.code,
       });
       return fail(401, verification.code, 'AUTHENTICATION', false);
+    }
+
+    // Anti-replay: a validly signed envelope may be accepted exactly once per
+    // service scope. This runs AFTER signature verification so an attacker
+    // cannot burn a legitimate caller's nonce without holding the secret.
+    if (!replayGuard.consume(envelope.serviceId, envelope.nonce)) {
+      log.warn('envelope.nonce_replayed', { requestId: envelope.requestId });
+      return fail(401, 'NONCE_REPLAYED', 'REPLAY', false);
     }
 
     log.info('envelope.accepted', {
@@ -639,6 +664,16 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       log.warn('dispatch.signature_invalid', { requestId: signed.requestId });
       return fail(401, 'SIGNATURE_SIGNATURE_MISMATCH', 'AUTHENTICATION', false);
     }
+
+    // Replay protection on this route is the DURABLE idempotency boundary, not
+    // the in-process nonce guard: `jobId` is the signed `requestId`, and the
+    // durable queue fails closed on a conflicting payload for the same jobId
+    // and returns the existing row for an identical one. A replayed envelope is
+    // therefore acknowledged as a signed DUPLICATE receipt and can never cause
+    // a second dispatch. Applying the volatile nonce guard here would break
+    // that documented retry contract (a legitimate retry re-uses the request
+    // identity), so the nonce guard is enforced on `/v1/validate`, which has no
+    // durable idempotency store behind it.
 
     // Authorization binding: the governed action must map to exactly one
     // least-privilege Hub scope in the trusted authority registry.

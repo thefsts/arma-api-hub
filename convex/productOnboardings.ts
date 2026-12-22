@@ -19,12 +19,13 @@ import type { QueryCtx } from './_generated/server';
 import { onboardingStateValidator } from './lib/validators';
 import {
   requireAuthorizationContext,
+  requireGovernedAdminAuthority,
   requireServiceScope,
   requireServiceDelegation,
-  requireAdminAuthority,
   requireEnvironment,
   filterByServiceScope,
 } from './lib/authz';
+import { writeAuditEvent } from './lib/audit';
 import { fail } from './lib/errors';
 import { newId } from './lib/ids';
 import {
@@ -155,8 +156,7 @@ export const register = internalMutation({
     // self-register a product (SERVICE principals do not hold admin authority),
     // and an administrator scoped to one service can never bind another
     // service's routing identity. Fail closed before touching durable authority.
-    const authz = await requireAuthorizationContext(ctx);
-    requireAdminAuthority(authz);
+    const authz = await requireGovernedAdminAuthority(ctx);
     requireEnvironment(authz, args.environment);
     requireServiceScope(authz, args.hubRoutingIdentity);
 
@@ -215,6 +215,21 @@ export const register = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+    // Individual audit attribution: the verified principal that created this
+    // routing authority is recorded in the same transaction as the write.
+    await writeAuditEvent(ctx, {
+      actor: authz.principalId,
+      action: 'onboarding.register',
+      targetType: 'productOnboarding',
+      targetId: onboardingId,
+      outcome: 'SUCCESS',
+      metadata: {
+        environment: args.environment,
+        tenantId: args.tenantId,
+        serviceId: args.hubRoutingIdentity,
+        status: 'PROPOSED',
+      },
+    });
     return onboardingId;
   },
 });
@@ -232,8 +247,7 @@ export const advanceState = internalMutation({
     // administrator authority AND authorization for the onboarding's
     // environment. A service identity (the product's own routing identity) can
     // never advance its own onboarding toward ACTIVE.
-    const authz = await requireAuthorizationContext(ctx);
-    requireAdminAuthority(authz);
+    const authz = await requireGovernedAdminAuthority(ctx);
     const record = await ctx.db
       .query('productOnboardings')
       .withIndex('by_onboardingId', (q) => q.eq('onboardingId', args.onboardingId))
@@ -257,6 +271,19 @@ export const advanceState = internalMutation({
       history,
       updatedAt: Date.now(),
     });
+    await writeAuditEvent(ctx, {
+      actor: authz.principalId,
+      action: 'onboarding.advance_state',
+      targetType: 'productOnboarding',
+      targetId: record.onboardingId,
+      outcome: 'SUCCESS',
+      metadata: {
+        environment: record.environment,
+        serviceId: record.hubRoutingIdentity,
+        status: args.to,
+        reason: `${record.state}->${args.to}`,
+      },
+    });
     return record.onboardingId;
   },
 });
@@ -276,8 +303,7 @@ export const setLifecycleState = internalMutation({
     // Suspension/revocation is a privileged control-plane action. Require HUMAN
     // administrator authority AND authorization for the onboarding's
     // environment.
-    const authz = await requireAuthorizationContext(ctx);
-    requireAdminAuthority(authz);
+    const authz = await requireGovernedAdminAuthority(ctx);
     const record = await ctx.db
       .query('productOnboardings')
       .withIndex('by_onboardingId', (q) => q.eq('onboardingId', args.onboardingId))
@@ -294,6 +320,19 @@ export const setLifecycleState = internalMutation({
       state: args.state,
       history,
       updatedAt: Date.now(),
+    });
+    await writeAuditEvent(ctx, {
+      actor: authz.principalId,
+      action: 'onboarding.set_lifecycle_state',
+      targetType: 'productOnboarding',
+      targetId: record.onboardingId,
+      outcome: 'SUCCESS',
+      metadata: {
+        environment: record.environment,
+        serviceId: record.hubRoutingIdentity,
+        status: args.state,
+        reason: `from:${record.state}`,
+      },
     });
     return record.onboardingId;
   },

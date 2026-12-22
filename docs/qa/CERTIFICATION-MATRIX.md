@@ -2,6 +2,15 @@
 
 Owner: **Chat 4 (QA / Security / Release Certification)**.
 
+> **Status note added by Chat 1 (integration steward) — not a QA finding.**
+> This document is Chat 4's certification record as captured on the PR #12
+> baseline. The eight defects it records as FAIL/OPEN (SEC-01..SEC-04,
+> DQ-04..DQ-07) have since been repaired on the convergence candidate and their
+> `it.fails` markers removed; see `docs/qa/DEFECT-REGISTER.md` (current status)
+> and `docs/quality/DEFECT-REGISTER.md` (Chat 6 repairs, DEF-001..DEF-011).
+> Chat 4 must re-run this matrix against the final candidate SHA to issue an
+> independent verdict; the verdicts below are **not** current release status.
+
 This matrix is the authoritative record of what has been **verified by an
 executable test** and what has not. Statuses are strictly:
 
@@ -12,8 +21,9 @@ executable test** and what has not. Statuses are strictly:
 | **BLOCKED** | Cannot be verified because a dependency is missing or inaccessible. The blocking dependency is named. |
 | **NOT EXECUTED** | A plan exists but the test has not been run (e.g. live DEVELOPMENT E2E, capacity tests). Never marked PASS from code inspection alone. |
 
-**Baseline under certification:** branch `phase8/qa-certification` (from PR #6
-head `9db1d1ce2842bb41d53b4ef5dd6ad1f4014bcc64`), main HEAD
+**Baseline under certification:** branch `phase8/qa-certification` (draft PR
+#12; exact head recorded in the PR description and final QA report; derived
+from PR #6 head `9db1d1ce2842bb41d53b4ef5dd6ad1f4014bcc64`), main HEAD
 `0d4a9405b900f6370b4506b60e165c38324fd55e`. Re-verify the SHA and counts before
 quoting this matrix; do not assume they remain current.
 
@@ -85,6 +95,36 @@ defect (SEC-02) block a PASS.
 
 ---
 
+## 2b. Expanded security certification (§5 of the P0 directive)
+
+Suite: `tests/certification/expanded-security-certification.test.ts` (50 tests,
+5 of them `it.fails` recording confirmed defects). This suite extends the
+security certification across the wider attack surface named in §5.
+
+| Area | Status | Evidence / defect |
+| --- | --- | --- |
+| Cross-tenant / product / service / environment access | **PASS** | Cross-tenant gate denied (`PRODUCT_DENIED`), environment escalation denied (`ENVIRONMENT_MISMATCH`). |
+| Forged routing identities | **PASS** | Routing-identity substitution denied (`GATE_UNAUTHORIZED`). |
+| Credential expiry / revocation / rotation | **FAIL** | **SEC-04** — `revoking a credential is permanent: a later activation cannot restore it` (`it.fails`). Expiry boundary and rotation PASS. |
+| Forged / stale / mismatched receipts | **FAIL** | **SEC-03** — `refuses to mark a receipt verified when its body hash is not a valid SHA-256 digest` and `... when its body hash mismatches the recorded body` (`it.fails` ×2). |
+| Unauthorized registration / activation | **PASS** | Authorization-context and admin-authority guards enforced. |
+| Nonce replay and idempotency conflicts | **PASS** | Replayed nonce rejected; fresh nonce accepted; idempotency conflict on differing `costEventId`. |
+| Duplicate queue reservations | **PASS** | Second reserve returns null while in flight; duplicate enqueue is idempotent. |
+| Partition-scoped lease recovery | **FAIL** | **DQ-06** — `a partition-scoped reservation does not reclaim another tenant's expired lease` (`it.fails`). `reclaimExpiredLeases` runs over the global index on every `reserve`. |
+| Stale worker acknowledgements | **FAIL** | **DQ-07** — `rejects a stale ack from a superseded reservation by the SAME worker` (`it.fails`). `assertLeaseFence` compares only the `leaseOwner` string, not a generation. |
+| Durable retries and restart recovery | **FAIL** | **DQ-04** / **DQ-05** (see §1). |
+| Ambiguous delivery quarantine | **PASS** | Quarantine preserved; never auto-replayed. |
+| Temporary governance holds | **PASS** | Hold/release preserves identity and retry budget. |
+| Kill switches and vendor shutdown controls | **PASS** | Connector/control-plane kill switch and ACTIVE vendor shutdown hold budget-free. |
+| Duplicate cost charges | **PASS** | Cost-event dedupe records one row across replay. |
+| Contract version drift | **PASS** | Contract-version mismatch denied. |
+| Evidence tampering and secret leakage | **PASS** | Evidence manifest binds commit + deployment + hashed evidence; no secret value appears in manifest or evidence file. |
+
+**Expanded security gate: FAIL** — SEC-03, SEC-04, DQ-06, DQ-07 (all High) are
+open. All other §5 properties PASS.
+
+---
+
 ## 3. Governance certification (§5 — 15 properties)
 
 Suite: `tests/certification/governance-certification.test.ts` (20 tests).
@@ -113,26 +153,47 @@ live DEVELOPMENT verification of the same properties is **NOT EXECUTED** (see
 
 ---
 
+## 3b. Cross-system integration testing (§6 of the P0 directive)
+
+Suite: `tests/certification/cross-system-compatibility.test.ts` (28 tests: 25
+passed, 3 skipped). Every block is labelled with its **evidence class** so a
+mocked, in-process, or blocked result is never reported as live.
+
+| Integration | Evidence class | Status | Evidence |
+| --- | --- | --- | --- |
+| API Hub ↔ Compliance Core | **IN-PROCESS** (real Core conformance fixture + real Hub gate) | **PASS** | 12 required contracts present; forwards only after the real gate allows; denial never touches the transport; real Core boundary accepts the envelope; version negotiation fails closed; no direct Core DB access; transport outcome is never a compliance verdict; legal-change notification is transport-only; scope mapping fails closed; unknown failure code → `INTERNAL_FAILURE`; authority registry aligned. |
+| AI Hub ↔ API Hub | **CONTRACT** (shared cost contracts; no live AI Hub) | **PASS** | `apiHub.aiExecutionCostReference` validates; no monetary fields; `sourceHub=FSTS_AI_HUB`; no prompt/model/reasoning; `recordCostEvent` dedupe (RECORDED → DUPLICATE, one row); closed schema vocabulary. |
+| API Hub ↔ REGIVANTA | **CONTRACT** (cost export contract; no live REGIVANTA) | **PASS** | `apiHub.costExport` validates; no profitability/margin fields; total equals sum; integer minor units; ISO currency; target fixed `REGIVANTA`. |
+| API Hub ↔ QUALIVANTA | **BLOCKED** (live interoperability) | **BLOCKED** | 3 `it.skip` tests (never passing): live test-execution/verified-result exchange, live evidence-manifest/release-verification exchange, live GOLD certification issuance. |
+| API Hub ↔ QUALIVANTA | **IN-PROCESS** (Hub-side boundary invariants) | **PASS** | No GOLD/certification-issuing Convex function exists; health/readiness `certificationClaim=NONE`; evidence manifest binds commit + deployment + hashed evidence with no secret values. |
+
+**Cross-system gate: PASS (in-process / contract) / BLOCKED (live QUALIVANTA).**
+No live cross-system interoperability is claimed.
+
+---
+
 ## 4. Release gates (§9)
 
 | Gate | Status | Basis |
 | --- | --- | --- |
-| Functionality | **PASS** | Existing suite (431 tests / 34 files on PR #6 head) + 124 certification tests; `pnpm test` green. |
-| Integration | **PASS** (in-process) / **NOT EXECUTED** (live) | In-process worker ↔ routing gate ↔ Core transport composition is covered by the governance suite. Live Core DEVELOPMENT boundary is not executed. |
-| Security | **FAIL** | SEC-01 (High), SEC-02 (Medium) open. All other §4 properties PASS. |
-| Data isolation | **PASS** | Tenant + environment isolation in the queue (durable suite) and at the routing gate (security suite). |
-| Durability | **FAIL** | DQ-04, DQ-05 (High) open. Enqueue, atomic reservation, lease fencing, crash recovery, quarantine, dead-letter all PASS. |
-| Recovery | **PASS** | Expired-lease recovery, worker crash recovery, bounded lease recoveries, quarantine survives lease expiry. |
-| Cost accuracy | **PASS** (in-process) | Cost-event dedup and correlation/causation preservation in the governance suite. Live cost-event dedup **NOT EXECUTED**. |
+| Functionality | **PASS** | Existing suite + 239 certification tests (124 + 50 expanded + 28 cross-system + 37 harness); `pnpm test` green (667 passed / 4 skipped). |
+| Integration | **PASS** (in-process / contract) / **BLOCKED** (live QUALIVANTA) / **NOT EXECUTED** (live Core, live AI Hub, live REGIVANTA) | In-process worker ↔ routing gate ↔ Core transport composition and the cross-system contract suite pass. Live cross-system boundaries are not executed. |
+| Security | **FAIL** | SEC-01 (High), SEC-02 (Medium), SEC-03 (High), SEC-04 (High) open. All other §4/§5 properties PASS. |
+| Data isolation | **PASS** (except DQ-06) | Tenant + environment isolation in the queue and at the routing gate PASS; **DQ-06** (partition-scoped lease recovery) is open. |
+| Durability | **FAIL** | DQ-04, DQ-05, DQ-06, DQ-07 (all High) open. Enqueue, atomic reservation, lease fencing, crash recovery, quarantine, dead-letter all PASS. |
+| Recovery | **FAIL** (partition scope) / **PASS** (global) | Expired-lease recovery, worker crash recovery, bounded lease recoveries, quarantine survives lease expiry PASS; **DQ-06** blocks partition-scoped recovery. |
+| Cost accuracy | **PASS** (in-process) | Cost-event dedup and correlation/causation preservation in the governance suite; cost contracts validate. Live cost-event dedup **NOT EXECUTED**. |
 | Operational monitoring | **NOT EXECUTED** | Observability implementation is owned by Chat 3 (PR #9); no QA certification test drives the live observability surface. |
 | Performance | **NOT EXECUTED** | Plan prepared — see `docs/qa/PERFORMANCE-TEST-PLAN.md`. No capacity claim is made from code inspection. |
 | Rollback | **PASS** (in-process) / **NOT EXECUTED** (live) | Kill-switch hold/release and revocation-not-bypassed are covered in-process. Live rollback procedure is prepared in the E2E runbook. |
 | Live development verification | **NOT EXECUTED** | Harness prepared — see `docs/qa/LIVE-DEVELOPMENT-E2E-HARNESS.md`. Requires PM confirmation of deployment and owner authorization of the test window. |
 
-**Overall release certification: NOT CERTIFIED.** Three gates are FAIL
-(Security, Durability, and therefore the aggregate), several are NOT EXECUTED
-(performance, operational monitoring, live verification), and QUALIVANTA
-integration is BLOCKED. No gate is marked PASS without test evidence.
+**Overall release certification: NOT CERTIFIED.** Security and Durability gates
+are FAIL (SEC-01, SEC-02, SEC-03, SEC-04, DQ-04, DQ-05, DQ-06, DQ-07 open),
+several gates are NOT EXECUTED (performance, operational monitoring, live
+verification), and live QUALIVANTA integration is BLOCKED. No gate is marked
+PASS without test evidence. **PM release recommendation: DO NOT RELEASE** until
+the open High defects are corrected and independently retested.
 
 ---
 
@@ -152,6 +213,15 @@ deployment verification, evidence persistence, defect reporting, retesting,
 release decisions, certification history — can be inspected and reused rather
 than duplicated. QUALIVANTA is not modified.
 
+**Prepared integration requirements:** `docs/qa/QUALIVANTA-INTEGRATION-REQUIREMENTS.md`
+covers the eight requirement areas (test-execution references, verified result
+exchange, evidence manifest and hashes, repository and exact commit identity,
+deployment and environment identity, defect references and retest results,
+release verification records, integration health), preserves the existing
+direct QUALIVANTA–REGIVANTA Bridge V1, and records prepared artifacts versus
+blocked items. The evidence-manifest helper lives in
+`tests/certification/live/manifest.ts`.
+
 ---
 
 ## 6. Live DEVELOPMENT E2E (§6)
@@ -163,6 +233,7 @@ than duplicated. QUALIVANTA is not modified.
 | Synthetic seeding | **PASS** (prepared) | Uses the existing onboarding lifecycle mutations; DEVELOPMENT only. |
 | Live execution | **NOT EXECUTED** | Requires PM confirmation of deployment and owner authorization of the test window. No live test has been run. |
 | Evidence collection + redaction | **PASS** (unit-tested) | Redaction tested with synthetic secret values. |
+| Evidence manifest + hashes | **PASS** (unit-tested) | `tests/certification/live/manifest.ts` — SHA-256 of exact evidence bytes, deterministic manifest digest, no secret values disclosed. |
 | Rollback / cleanup | **PASS** (prepared) | Disable boundary, engage kill switch, revoke credential, suspend/revoke onboarding. |
 
 ---
@@ -182,11 +253,12 @@ than duplicated. QUALIVANTA is not modified.
 
 ```bash
 # Node 24 must be on PATH (sandbox: export PATH=/workspace/.node24/bin:$PATH)
-node --version                              # must be 24.x
+node --version
 pnpm install --frozen-lockfile
-npx vitest run tests/certification         # 4 files, 161 tests (124 certification + 37 harness)
-npx vitest run                             # full suite: 38 files passed, 1 skipped (live), 592 passed
+npx vitest run tests/certification         # 7 files (6 executed, 1 live-skipped), 240 tests (239 executed)
+npx vitest run                             # full suite: 40 passed / 1 skipped (live), 667 passed / 4 skipped
 pnpm convex:guardrails                     # 140 internal / 0 public
+pnpm validate                              # format, lint, typecheck, guardrails, test, build, secret:scan, deps:check
 ```
 
 The live suite `tests/certification/live-development-e2e.test.ts` is skipped by
