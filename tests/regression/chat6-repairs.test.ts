@@ -1,8 +1,13 @@
 // Chat 6 regression suite — one test (or more) per confirmed defect.
 //
 // Each block is labelled with the defect id recorded in
-// docs/quality/DEFECT-REGISTER.md. These tests MUST fail if the corresponding
-// root-cause repair is reverted.
+// docs/quality/DEFECT-REGISTER.md and docs/quality/CHAT6-CONVERGENCE-RECONCILIATION.md.
+// These tests MUST fail if the corresponding root-cause repair is reverted.
+//
+// Adapted for the Phase 9 convergence candidate: the durable queue/processor
+// semantics (AMBIGUOUS -> HELD_FOR_REVIEW quarantine; reschedule-based retry)
+// are preserved and the older in-memory replay guard is NOT transplanted over
+// the governed dispatch path's durable routing-gate replay protection.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp, createShutdownHandler, InMemoryReplayGuard } from '@arma/api';
@@ -194,8 +199,8 @@ describe('DEF-003 tenant-scoped services must carry an authorized tenant', () =>
   });
 });
 
-describe('DEF-004 a throwing handler is quarantined instead of losing the job', () => {
-  it('converts a handler exception into an ambiguous, quarantined outcome', async () => {
+describe('DEF-004 a throwing handler is quarantined, never silently lost', () => {
+  it('converts a handler exception into an ambiguous reconciliation hold', async () => {
     const queue = new InMemoryQueue();
     const job = makeJob();
     await queue.enqueue(job);
@@ -211,8 +216,9 @@ describe('DEF-004 a throwing handler is quarantined instead of losing the job', 
       NOW,
     );
 
-    // AMBIGUOUS is quarantined for reconciliation — never blind-retried and
-    // never silently dead-lettered (the side effect may have happened).
+    // Convergence semantics: a thrown handler may have produced a side effect,
+    // so it is AMBIGUOUS -> quarantined for reconciliation (never retried and
+    // never silently dead-lettered).
     expect(result.status).toBe('HELD_FOR_REVIEW');
     expect(queue.reconciliationCount()).toBe(1);
     expect(queue.inFlightCount()).toBe(0);
@@ -254,8 +260,45 @@ describe('DEF-005 retries release the reservation and never duplicate a job', ()
     const queue = new InMemoryQueue();
     const job = makeJob();
     await queue.enqueue(job);
-    await queue.enqueue({ ...job, attempt: 1 });
+    await queue.enqueue(job);
     expect(await queue.size()).toBe(1);
+  });
+
+  it('treats a greater attempt on the same identity as a retry transition, not a duplicate', async () => {
+    // Queues without a dedicated `reschedule` fall back to releasing the
+    // reservation and re-enqueueing the retried job. That retry must replace
+    // the reservation instead of being dropped as a duplicate.
+    const inner = new InMemoryQueue();
+    const queue = {
+      enqueue: (job: Job) => inner.enqueue(job),
+      reserve: (now: number) => inner.reserve(now),
+      releaseReservation: (jobId: string) => inner.releaseReservation(jobId),
+      ack: (jobId: string) => inner.ack(jobId),
+      deadLetter: (job: Job, reason: string) => inner.deadLetter(job, reason),
+      hold: (job: Job, reason: string) => inner.hold(job, reason),
+      holdForReconciliation: (job: Job, reason: string) => inner.holdForReconciliation(job, reason),
+      release: (now: number) => inner.release(now),
+      size: () => inner.size(),
+    };
+    const job = makeJob();
+    await queue.enqueue(job);
+    const reserved = await queue.reserve(NOW);
+    expect(reserved).not.toBeNull();
+    expect(inner.inFlightCount()).toBe(1);
+
+    const result = await processJob(
+      queue,
+      reserved ?? job,
+      async () => ({ ok: false, failureClass: 'CLEAN_RETRYABLE', reason: 'TRANSPORT' }),
+      NOW,
+    );
+
+    expect(result.status).toBe('RETRIED');
+    expect(inner.inFlightCount()).toBe(0);
+    expect(await queue.size()).toBe(1);
+    const retried = await queue.reserve(NOW + RETRY_SCHEDULE_MS[0]);
+    expect(retried?.jobId).toBe(job.jobId);
+    expect(retried?.attempt).toBe(1);
   });
 });
 

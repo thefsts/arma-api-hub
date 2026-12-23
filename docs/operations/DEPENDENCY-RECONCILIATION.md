@@ -26,8 +26,8 @@ upgrade the dependency — it verifies compatibility with the pinned version.
 The following surfaces were exercised against `convex` 1.51.2 with `convex-test`
 0.0.59:
 
-- **Durable queue / worker** — `convex/queue.ts`, `convex/worker.ts` and the
-  in-process queue tests.
+- **Durable queue / worker** — `convex/jobQueue.ts`, `apps/worker/src/queue.ts`,
+  `apps/worker/src/processor.ts` and the in-process queue tests.
 - **Routing gate** — `convex/lib/productRouting.ts` is not part of this branch's
   tree (it lives on the routing-gate branch); no routing-gate contract was
   changed here.

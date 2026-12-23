@@ -1,14 +1,20 @@
 # Defect Register — Chat 6 Build Recovery, Code Repair & Regression Prevention
 
 Baseline: `main` @ `7b07b89f142d272c72abf4356b58b5ddc6d78e9f`.
-Repair branch: `repair/chat6-build-recovery`.
+Repair branch: `repair/chat6-convergence-reconciliation` (PR #20), reconciled onto
+the Phase 9 convergence candidate `phase9/final-api-hub-convergence` @ `e9f5cc3`.
 Scope: confirmed defects found by code inspection of the baseline control plane.
 Every entry below has a root-cause repair and an automated regression test in
 `tests/regression/chat6-repairs.test.ts`.
 
 Verification method: the regression suite was run against the unmodified
 baseline (repairs temporarily reverted) and **12 of 23 tests failed**, confirming
-the tests detect the defects; with the repairs applied, all 23 pass.
+the tests detect the defects; with the repairs applied, all **27** tests pass on
+the convergence candidate. (The original 23-test suite was reconciled onto the
+convergence code, which uses durable queue/processor semantics; three tests were
+added — retry-transition de-duplication and the bounded replay guard — bringing
+the reconciled suite to 27.) DEF-012 and DEF-013 are covered by a separate
+three-test file, `tests/regression/chat6-dependency-hygiene.test.ts`.
 
 | ID | Severity | Component | Status |
 | --- | --- | --- | --- |
@@ -85,13 +91,16 @@ the tests detect the defects; with the repairs applied, all 23 pass.
   propagated out of `processJob`, leaving the job reserved in-flight forever and
   the rejection unhandled.
 - **Reproduction:** reserve a job, call `processJob` with a handler that throws;
-  the promise rejects and the job is neither acked nor dead-lettered.
+  the promise rejects and the job is neither acked nor held for reconciliation.
 - **Repair:** handler exceptions are caught and mapped to an `AMBIGUOUS`
-  failure outcome (reason = error message or `HANDLER_EXCEPTION`), which the
-  existing rules dead-letter for reconciliation rather than blindly retrying.
-- **Regression test:** `DEF-004 a throwing handler dead-letters instead of
-  losing the job`.
-- **Verification:** baseline rejects; repaired dead-letters with
+  failure outcome (reason = error message or `HANDLER_EXCEPTION`). Under the
+  convergence semantics `AMBIGUOUS` is quarantined as `HELD_FOR_REVIEW` — never
+  blind-retried and never silently dead-lettered, because the side effect may
+  already have happened.
+- **Regression test:** `DEF-004 a throwing handler is quarantined, never
+  silently lost` → `converts a handler exception into an ambiguous
+  reconciliation hold`.
+- **Verification:** baseline rejects; repaired returns `HELD_FOR_REVIEW` with
   `inFlightCount() === 0`.
 
 ## DEF-005 — Retry leaked the in-flight reservation and could duplicate a job
@@ -105,12 +114,15 @@ the tests detect the defects; with the repairs applied, all 23 pass.
 - **Reproduction:** reserve a job, process it with a `CLEAN_RETRYABLE` failure,
   then reserve twice; the reservation leaked and duplicate copies could be
   reserved.
-- **Repair:** added `Queue.release(jobId)`; the retry path releases before
-  re-enqueueing; `enqueue` de-duplicates by `jobId`; `reserve` skips jobs that
-  are already in-flight; added `inFlightCount()` for leak detection.
+- **Repair:** the retry path releases the in-flight reservation before
+  re-enqueueing (or uses the durable `reschedule` path when available);
+  `enqueue` de-duplicates by `jobId`; a strictly-greater `attempt` on the same
+  identity is treated as the retry transition rather than a duplicate; `reserve`
+  skips jobs that are already in-flight; added `inFlightCount()` for leak
+  detection.
 - **Regression test:** `DEF-005 retries release the reservation and never
-  duplicate a job` (2 tests).
-- **Verification:** baseline fails both; repaired passes both.
+  duplicate a job` (3 tests).
+- **Verification:** baseline fails; repaired passes all 3.
 
 ## DEF-006 — Worker loop could overlap ticks and leak unhandled rejections
 
@@ -139,8 +151,8 @@ the tests detect the defects; with the repairs applied, all 23 pass.
   spellings were also silently accepted.
 - **Reproduction:** `loadConfig({ API_HUB_OUTBOUND_DELIVERY_DISABLED: 'false' })`
   returned `true`.
-- **Repair:** replaced coercion with an `envBoolean` preprocessor that accepts
-  only `true`/`false`/`1`/`0` and fails closed on anything else.
+- **Repair:** replaced coercion with a strict `booleanFlag` preprocessor that
+  accepts only `true`/`false`/`1`/`0` and fails closed on anything else.
 - **Regression test:** `DEF-007 boolean env vars parse explicitly instead of
   coercing any string to true` (3 tests).
 - **Verification:** baseline fails 2 of 3; repaired passes all 3.
@@ -157,9 +169,11 @@ the tests detect the defects; with the repairs applied, all 23 pass.
 - **Repair:** added a bounded `InMemoryReplayGuard` (injectable via
   `BuildAppOptions.replayGuard` for a durable store) consumed after signature
   verification, returning 401 `NONCE_REPLAYED` (`errorClass: REPLAY`); added
-  the signature-key-id binding check returning 401 `SIGNATURE_INVALID`.
+  the signature-key-id binding check returning 401 `SIGNATURE_INVALID`. The
+  governed dispatch path retains its durable routing-gate replay protection; the
+  in-memory guard is the bounded fallback for the stateless validate path.
 - **Regression test:** `DEF-008 the API rejects replayed nonces and mismatched
-  signature key ids` (3 tests).
+  signature key ids` (3 tests, including the bounded replay guard).
 - **Verification:** baseline fails 2 of 3; repaired passes all 3.
 
 ## DEF-009 — In-memory idempotency and nonce registries were unbounded
@@ -208,16 +222,49 @@ the tests detect the defects; with the repairs applied, all 23 pass.
 - **Regression test:** `DEF-011 startup log metadata is not silently dropped`.
 - **Verification:** repaired passes; worker smoke test now logs both fields.
 
+## DEF-012 — Six declared workspace dependencies were never imported
+
+- **Severity:** Low (dead dependency edges; unnecessary install/typecheck weight).
+- **Component:** `apps/api/package.json`, `apps/console/package.json`,
+  `apps/worker/package.json`, `packages/auth/package.json`.
+- **Root cause:** dependency declarations drifted from the source. After
+  reconciling onto the convergence candidate, six `workspace:*` edges were not
+  imported anywhere in their package: `apps/api` → `@arma/policy`,
+  `@arma/database`; `apps/console` → `@arma/contracts`; `apps/worker` →
+  `@arma/events`, `@arma/policy`; `packages/auth` → `@arma/crypto`.
+- **Repair:** removed the six unused declarations and regenerated
+  `pnpm-lock.yaml`. No source import changed.
+- **Regression test:** `tests/regression/chat6-dependency-hygiene.test.ts`
+  `CHAT6-DEP-001` — every `@arma/*`/`@fsts/*` dependency must be imported by its
+  package.
+- **Verification:** test fails with the six edges present; passes after removal.
+
+## DEF-013 — Two operational docs referenced Convex modules that do not exist
+
+- **Severity:** Low (documentation drift; misleading incident/ops guidance).
+- **Component:** `docs/runbooks/OPERATIONS-INCIDENT-RESPONSE.md`,
+  `docs/operations/DEPENDENCY-RECONCILIATION.md`.
+- **Root cause:** the incident-response runbook cited `convex/rateLimits.ts`
+  (the rate-limit window table is actually `rateLimitWindows` in
+  `convex/schema.ts`, enforced by `convex/costControls.ts`); the dependency
+  reconciliation doc cited `convex/queue.ts`/`convex/worker.ts` (the actual
+  modules are `convex/jobQueue.ts` and `apps/worker/src/queue.ts` /
+  `processor.ts`).
+- **Repair:** corrected both references to the real modules.
+- **Regression test:** `tests/regression/chat6-dependency-hygiene.test.ts`
+  `CHAT6-DOC-001`.
+- **Verification:** test fails with the stale references; passes after the fix.
+
 ---
 
 ## Notes and boundaries
 
-- All repairs are on `repair/chat6-build-recovery` and are additive to the
-  baseline; no existing test was removed or weakened, no authorization check was
-  bypassed, and no validation was relaxed.
-- The Phase 9 branches (e.g. `phase9/final-api-hub-convergence`, PR #10) contain
-  overlapping worker/processor/queue work (`hold`, `reschedule`, governance hold
-  semantics). Those are owned by Chats 1/2/3/4/5 and must be reconciled with
-  these repairs before merge; this branch does not overwrite them.
+- All repairs are carried on `repair/chat6-convergence-reconciliation` (PR #20)
+  and are additive to the convergence candidate; no existing test was removed or
+  weakened, no authorization check was bypassed, and no validation was relaxed.
+- The Phase 9 convergence candidate (`phase9/final-api-hub-convergence`, PR #10)
+  already contains the code-level repairs for DEF-001..DEF-011 (integrated via
+  `e9f5cc3`). This register records the reconciled regression suite and the
+  corrected documentation; it does not overwrite the convergence implementations.
 - All verification here is in-process (mocked/in-memory). No live production
   system, broker, or database was exercised.
