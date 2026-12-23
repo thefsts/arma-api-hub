@@ -8,7 +8,7 @@
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import { auditOutcomeValidator } from './lib/validators';
-import { requireAuthorizationContext, requireRole } from './lib/authz';
+import { getVerifiedSubject, requireAuthorizationContext, requireRole } from './lib/authz';
 import { auditEventDoc } from './lib/returns';
 import { writeAuditEvent } from './lib/audit';
 
@@ -32,6 +32,68 @@ export const write = internalMutation({
       outcome: args.outcome,
       ...(args.correlationId !== undefined ? { correlationId: args.correlationId } : {}),
       ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+    });
+  },
+});
+
+/**
+ * Durable sink for REJECTED administrative attempts.
+ *
+ * WHY THIS IS A SEPARATE TRANSACTION
+ * ----------------------------------
+ * Convex rolls back a mutation that throws. A governed administrative mutation
+ * therefore cannot persist a `DENIED` audit row in the same transaction as the
+ * `fail()` that rejects the caller: the row would be rolled back with it. The
+ * only way to record a rejected attempt durably is a second, independent
+ * transaction that commits after the denial has been decided.
+ *
+ * The governed entry points (`productOnboardings.registerGoverned`,
+ * `advanceStateGoverned`, `setLifecycleStateGoverned`) are ACTIONS: an action
+ * is not transactional, so it can catch the denial thrown by the authoritative
+ * mutation, commit this audit row, and then rethrow the original denial. The
+ * authorization decision itself is unchanged and still fails closed — this
+ * mutation is written AFTER the denial, never instead of it.
+ *
+ * WHY THIS DOES NOT WEAKEN AUTHORIZATION
+ * ---------------------------------------
+ *   * It is an `internalMutation`: it is not client-callable, so no caller can
+ *     use it to write, alter, or forge an audit record.
+ *   * It performs NO authorization grant of any kind. It returns only the id
+ *     of the row it inserted; it never resolves or returns an authorization
+ *     context, and it cannot be used to obtain access.
+ *   * `actor` is NEVER caller-supplied. It is derived server-side from the
+ *     verified identity (`getVerifiedSubject`, which fails closed to null). An
+ *     unauthenticated or untrusted caller is recorded as `unauthenticated`,
+ *     so a denied caller cannot attribute its attempt to another principal.
+ *   * Metadata is passed through `redactMetadata` (allow-list + secret
+ *     pattern), so a rejected attempt can never persist a secret.
+ */
+export const recordDeniedAdministration = internalMutation({
+  args: {
+    action: v.string(),
+    targetType: v.string(),
+    targetId: v.string(),
+    reason: v.optional(v.string()),
+    correlationId: v.optional(v.string()),
+    metadata: v.optional(v.record(v.string(), v.string())),
+  },
+  returns: v.id('auditEvents'),
+  handler: async (ctx, args) => {
+    // Server-derived actor. A caller that cannot be verified is recorded as
+    // `unauthenticated` rather than being allowed to name itself.
+    const subject = await getVerifiedSubject(ctx);
+    const actor = subject ?? 'unauthenticated';
+    return await writeAuditEvent(ctx, {
+      actor,
+      action: args.action,
+      targetType: args.targetType,
+      targetId: args.targetId,
+      outcome: 'DENIED',
+      ...(args.correlationId !== undefined ? { correlationId: args.correlationId } : {}),
+      metadata: {
+        ...(args.metadata ?? {}),
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+      },
     });
   },
 });
