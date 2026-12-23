@@ -778,15 +778,9 @@ export function assertNoDirectCoreDatabaseAccess(sourceText: string): void {
 // Transport result + adapter interface (transport-only; never decides compliance).
 // ---------------------------------------------------------------------------
 /**
- * Delivery disposition for a bounded transport failure (PM correction #2).
- *
- * Preserved EXPLICITLY on the shared `TransportResult` so an AMBIGUOUS or HELD
- * outcome is never flattened into a terminal failure by a downstream worker.
- *   * CLEAN_RETRYABLE — demonstrably pre-acceptance; safe to retry.
- *   * AMBIGUOUS       — the remote may have accepted the request; quarantine,
- *                       never blind-retry.
- *   * TERMINAL        — rejected before or by the remote; do not retry.
- *   * HELD            — blocked by a kill switch / governance hold.
+ * The four-way delivery disposition. A transport that cannot prove whether the
+ * remote side accepted the request reports AMBIGUOUS (quarantine) \u2014 never a
+ * blind retry. HELD is a governance hold, not a terminal denial.
  */
 export type DeliveryDisposition = 'CLEAN_RETRYABLE' | 'AMBIGUOUS' | 'TERMINAL' | 'HELD';
 
@@ -797,13 +791,19 @@ export type TransportResult =
       readonly error: ApiError;
       readonly retryable: boolean;
       /**
-       * Explicit delivery disposition shared with the worker boundary. A
-       * timeout/reset/5xx after possible acceptance is AMBIGUOUS (quarantine),
-       * never a terminal or blind-retryable outcome.
+       * Explicit top-level delivery disposition (PM correction #2) so a worker
+       * never has to dig into ApiError.context and never treats AMBIGUOUS/HELD
+       * as terminal.
        */
-      readonly disposition: DeliveryDisposition;
-      /** Correlation id preserved across the failure for audit/quarantine. */
-      readonly correlationId: string;
+      readonly disposition?: DeliveryDisposition;
+      readonly correlationId?: string;
+      /**
+       * True when the transport cannot prove whether the remote side accepted
+       * the request (e.g. a timeout after the request was sent). Such an outcome
+       * must NEVER be blindly retried; the durable worker quarantines it for
+       * reconciliation so an accepted side effect is never duplicated.
+       */
+      readonly ambiguous?: boolean;
     };
 
 export interface TransportHealth {
@@ -812,13 +812,349 @@ export interface TransportHealth {
   readonly contractVersion: string | null;
 }
 
+/**
+ * A resolved credential reference. The Hub stores only a REFERENCE on the
+ * onboarding; the transport resolves it to signing material Hub-side. The secret
+ * never leaves the worker.
+ */
+export interface ResolvedCredential {
+  readonly keyId: string;
+  readonly algorithm: string;
+  readonly secret: string;
+}
+
 export interface ComplianceCoreTransport {
-  /** Forward a signed governed request; return a bounded response or bounded failure. */
-  forward(signed: GovernedRequest, governedBody: string): Promise<TransportResult>;
+  /**
+   * Forward a signed governed request; return a bounded response or bounded
+   * failure. The resolved credential (when supplied) authenticates the Hub→Core
+   * hop; it is resolved from the route's credential reference, never from the
+   * caller.
+   */
+  forward(
+    signed: GovernedRequest,
+    governedBody: string,
+    credential?: ResolvedCredential,
+  ): Promise<TransportResult>;
   /** Connector health for the Compliance Core connection. */
   health(): Promise<TransportHealth>;
 }
 
+// ---------------------------------------------------------------------------
+// Governed dispatch boundary \u2014 the single choke point that enforces the Hub's
+// onboarding routing gate BEFORE any transport to the Compliance Core.
+//
+// The Hub transports; the Core decides. This boundary makes the routing gate
+// MANDATORY: a request that is not explicitly ALLOWED by the server-derived
+// routing gate is never forwarded, and a transport outcome is never turned into
+// a compliance verdict. `routing` is a transport-owned concern (see
+// TRANSPORT_OWNED_CONCERNS), so the gate is composed here rather than
+// re-implemented.
+// ---------------------------------------------------------------------------
+
+/** The resolved route an ALLOW carries (authority-bearing fields only). */
+export interface RoutingRoute {
+  readonly productId: string;
+  readonly tenantId: string;
+  readonly environment: string;
+  readonly hubRoutingIdentity: string;
+  readonly operation: string;
+  readonly scope: string;
+  readonly contractVersion: string;
+  readonly apiVersion: string;
+  readonly credentialReference: string;
+}
+
+/** The request the Hub asks the routing gate to decide. */
+export interface RoutingGateRequest {
+  readonly productId: string;
+  readonly tenantId: string;
+  readonly environment: string;
+  readonly hubRoutingIdentity: string;
+  readonly operation: string;
+  readonly scope: string;
+  readonly contractVersion: string;
+  readonly apiVersion: string;
+}
+
+/**
+ * The disposition a denial carries for the durable worker. Mirrors the Hub's
+ * routing disposition vocabulary so a denial is never blanket-classified as
+ * terminal. Optional for backward compatibility; absent means TERMINAL.
+ */
+export type RoutingDisposition = 'TERMINAL' | 'HELD' | 'CLEAN_RETRYABLE' | 'AMBIGUOUS';
+
+export type RoutingDecision =
+  | { readonly allowed: true; readonly route: RoutingRoute }
+  | {
+      readonly allowed: false;
+      readonly code: string;
+      readonly disposition?: RoutingDisposition;
+    };
+
+/**
+ * The server-derived routing gate. In production this is the Hub's Convex
+ * `productOnboardings.route` internal query, which loads the onboarding from
+ * durable server-side records and enforces the caller's service scope. It is
+ * injected so the dispatch boundary never re-implements the decision.
+ */
+export type RoutingGate = (request: RoutingGateRequest) => Promise<RoutingDecision>;
+
+export interface GovernedDispatchInput {
+  readonly request: RoutingGateRequest;
+  /** The signed governed envelope forwarded to the Core. */
+  readonly signed: GovernedRequest;
+  /** The governed body (canonical serialization of the payload). */
+  readonly governedBody: string;
+}
+
+export type GovernedDispatchResult =
+  | {
+      readonly dispatched: true;
+      /** The bounded transport result. Never a compliance verdict. */
+      readonly transport: TransportResult;
+      readonly correlationId: string;
+      /**
+       * The credential reference resolved Hub-side for this dispatch. Present
+       * when a `resolveCredential` dependency resolved the route's reference;
+       * the receipt binds to this key id / algorithm, never to caller input.
+       */
+      readonly credential?: { readonly keyId: string; readonly algorithm: string };
+    }
+  | {
+      readonly dispatched: false;
+      readonly code: string;
+      /** How the durable worker must treat the refusal (never blanket TERMINAL). */
+      readonly disposition?: RoutingDisposition;
+    };
+
+export interface GovernedDispatcher {
+  dispatch(input: GovernedDispatchInput): Promise<GovernedDispatchResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Authority binding. `route.scope` and `route.contractVersion` are routing
+// authority concepts with no signed-envelope counterpart; `signed.resourceType`
+// and `signed.resourceId` are Core resource identity fields with no routing
+// counterpart. A caller must not be able to obtain authorization for one
+// scope/contract and then dispatch a different operation or resource. We bind
+// them by projecting the trusted, generated contract registries (the same
+// registries the Core handoff is generated from) into a closed authority table
+// and cross-checking the route against the signed envelope.
+//
+//   route.contractVersion ∈ supported contract versions
+//   route.operation       ∈ governed actions registry
+//   signed.resourceType   ∈ resource types allowed for that governed action
+//   route.scope           maps to a Core scope required by that governed action
+//   signed.resourceId     is a non-empty resource identifier
+//
+// Any disagreement fails closed (TERMINAL) before the transport is touched.
+// ---------------------------------------------------------------------------
+export interface GovernedActionBinding {
+  readonly governedAction: string;
+  readonly requiredCoreScopes: readonly string[];
+  readonly resourceTypes: readonly string[];
+}
+
+export interface AuthorityRegistry {
+  readonly actions: readonly GovernedActionBinding[];
+  readonly hubScopeToCoreScopes: Readonly<Record<string, readonly string[]>>;
+  readonly supportedContractVersions: readonly string[];
+}
+
+/**
+ * Closed projection of the generated Core handoff registries:
+ * `contracts/compliance-core/core-handoff/registry/service/operation-registry.json`
+ * and `scope-registry.json`. A contract test asserts this projection matches
+ * the JSON registries exactly so it cannot silently drift.
+ */
+export const DEFAULT_AUTHORITY_REGISTRY: AuthorityRegistry = Object.freeze({
+  actions: Object.freeze([
+    {
+      governedAction: 'compliance.applicability.read',
+      requiredCoreScopes: ['runtime:read'],
+      resourceTypes: ['applicabilityAssessment'],
+    },
+    {
+      governedAction: 'compliance.assessment.read',
+      requiredCoreScopes: ['readiness:read'],
+      resourceTypes: ['readinessSnapshot'],
+    },
+    {
+      governedAction: 'compliance.controls.read',
+      requiredCoreScopes: ['runtime:read'],
+      resourceTypes: ['controlActivation'],
+    },
+    {
+      governedAction: 'compliance.drift.read',
+      requiredCoreScopes: ['runtime:read'],
+      resourceTypes: ['runtimeDrift'],
+    },
+    {
+      governedAction: 'compliance.evidence.metadata.write',
+      requiredCoreScopes: ['evidence:write'],
+      resourceTypes: ['evidenceCandidate', 'evidenceRecord'],
+    },
+    {
+      governedAction: 'compliance.verification.submit',
+      requiredCoreScopes: ['verification:write'],
+      resourceTypes: ['verificationExecution', 'verificationResult'],
+    },
+  ]),
+  hubScopeToCoreScopes: Object.freeze({
+    'adoption.receipt.submit': ['lifecycle:adopt'],
+    'compliance.read': [
+      'runtime:read',
+      'verification:read',
+      'evidence:read',
+      'exception:read',
+      'remediation:read',
+      'readiness:read',
+    ],
+    'compliance.write': ['runtime:write'],
+    'evidence.metadata.write': ['evidence:write'],
+    'policy.distribute': ['lifecycle:distribute'],
+    'rollback.request': ['lifecycle:rollback'],
+    'telemetry.write': ['audit:write'],
+    'verification.submit': ['verification:write'],
+  }),
+  supportedContractVersions: ['1.0.0'],
+});
+
+export type AuthorityBindingResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: string; readonly disposition: 'TERMINAL' };
+
+/**
+ * Bind the routing-authority scope/contractVersion to the signed envelope's
+ * operation/resourceType/resourceId using the trusted registries. Fails closed.
+ */
+export function bindAuthority(
+  route: RoutingRoute,
+  signed: GovernedRequest,
+  registry: AuthorityRegistry = DEFAULT_AUTHORITY_REGISTRY,
+): AuthorityBindingResult {
+  const deny = (code: string): AuthorityBindingResult => ({
+    ok: false,
+    code,
+    disposition: 'TERMINAL',
+  });
+  if (!registry.supportedContractVersions.includes(route.contractVersion))
+    return deny('UNSUPPORTED_VERSION');
+  const action = registry.actions.find((entry) => entry.governedAction === route.operation);
+  if (!action) return deny('UNKNOWN_OPERATION');
+  if (!action.resourceTypes.includes(signed.resourceType)) return deny('RESOURCE_TYPE_MISMATCH');
+  const mapped = registry.hubScopeToCoreScopes[route.scope];
+  if (!mapped) return deny('SCOPE_DENIED');
+  if (!action.requiredCoreScopes.some((required) => mapped.includes(required)))
+    return deny('SCOPE_DENIED');
+  if (typeof signed.resourceId !== 'string' || signed.resourceId.trim().length === 0) {
+    return deny('VALIDATION_FAILED');
+  }
+  return { ok: true };
+}
+
+/**
+ * Build the governed dispatch boundary. `dispatch` consults the routing gate
+ * first and forwards to the transport ONLY on an explicit ALLOW whose resolved
+ * route matches the signed envelope on the authority-bearing isolation
+ * dimensions (product, tenant, environment). Every denial short-circuits before
+ * any transport call, so a governed request can never bypass onboarding or
+ * authorization.
+ */
+export function createGovernedDispatcher(deps: {
+  readonly gate: RoutingGate;
+  readonly transport: ComplianceCoreTransport;
+  /**
+   * Credential/reference resolution. The route carries only a credential
+   * REFERENCE; this resolves it to signing material Hub-side. When supplied, an
+   * unresolvable reference fails closed before the transport is touched. The
+   * secret never leaves the worker.
+   */
+  readonly resolveCredential?: (reference: string) => Promise<ResolvedCredential>;
+}): GovernedDispatcher {
+  return {
+    async dispatch(input: GovernedDispatchInput): Promise<GovernedDispatchResult> {
+      let decision: RoutingDecision;
+      try {
+        decision = await deps.gate(input.request);
+      } catch {
+        // A gate that cannot produce a decision fails closed: never forward. A
+        // gate failure is a temporary governance/infrastructure condition (an
+        // operator can fix configuration and resume), so the durable worker
+        // HOLDS the work rather than discarding it.
+        return { dispatched: false, code: 'ROUTING_GATE_ERROR', disposition: 'HELD' };
+      }
+      if (!decision.allowed) {
+        // Fail closed: the transport is never touched on a denial. Carry the
+        // routing authority's disposition through so the worker never
+        // blanket-classifies a denial as terminal.
+        return {
+          dispatched: false,
+          code: decision.code,
+          ...(decision.disposition !== undefined ? { disposition: decision.disposition } : {}),
+        };
+      }
+      // Defense in depth: the resolved route must match the signed envelope on
+      // EVERY authority-bearing field. The forwarded value must be tied to the
+      // trusted routing authority, never to two independently caller-supplied
+      // values. Any disagreement fails closed before the transport is touched.
+      //
+      //   route.productId          == signed.productId
+      //   route.tenantId           == signed.tenantId
+      //   route.environment        == signed.environment
+      //   route.hubRoutingIdentity == signed.serviceIdentityId
+      //   route.apiVersion         == signed.apiVersion
+      //   route.operation          == signed.action
+      //
+      // `route.scope` and `route.contractVersion` are routing-authority concepts
+      // with no signed-envelope counterpart, and `signed.resourceType` /
+      // `signed.resourceId` are Core resource identity fields with no routing
+      // counterpart. They are bound via the trusted contract registries
+      // (`bindAuthority`) immediately below, so a caller cannot obtain
+      // authorization for one scope/contract and dispatch a different operation
+      // or resource.
+      const route = decision.route;
+      const signed = input.signed;
+      if (
+        route.productId !== signed.productId ||
+        route.tenantId !== signed.tenantId ||
+        route.environment !== signed.environment ||
+        route.hubRoutingIdentity !== signed.serviceIdentityId ||
+        route.apiVersion !== signed.apiVersion ||
+        route.operation !== signed.action
+      ) {
+        return { dispatched: false, code: 'ROUTE_ENVELOPE_MISMATCH', disposition: 'TERMINAL' };
+      }
+      // Authority binding: bind routing-authority scope/contractVersion to the
+      // signed operation/resourceType/resourceId via the trusted registries.
+      // Fails closed (TERMINAL) before the transport is touched.
+      const authority = bindAuthority(route, signed);
+      if (!authority.ok) {
+        return { dispatched: false, code: authority.code, disposition: authority.disposition };
+      }
+      // Credential/reference resolution: resolve the route's credential
+      // reference to signing material Hub-side. A reference that cannot be
+      // resolved fails closed before any transport call.
+      let credential: ResolvedCredential | undefined;
+      if (deps.resolveCredential) {
+        try {
+          credential = await deps.resolveCredential(route.credentialReference);
+        } catch {
+          return { dispatched: false, code: 'CREDENTIAL_UNRESOLVED', disposition: 'TERMINAL' };
+        }
+      }
+      const transport = await deps.transport.forward(signed, input.governedBody, credential);
+      return {
+        dispatched: true,
+        transport,
+        correlationId: signed.correlationId,
+        ...(credential !== undefined
+          ? { credential: { keyId: credential.keyId, algorithm: credential.algorithm } }
+          : {}),
+      };
+    },
+  };
+}
 // Phase 9 · Chat 2 — compatible Compliance Core transport adapter.
 // Models the Core's ACTUAL declared invocation surface (Convex service
 // functions) instead of the assumed HTTP paths. Fails closed when no

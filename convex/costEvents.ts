@@ -19,13 +19,19 @@
 
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
-import { costStatusValidator, sourceHubValidator, usageUnitValidator } from './lib/validators';
+import {
+  costReconciliationResolutionValidator,
+  costStatusValidator,
+  sourceHubValidator,
+  usageUnitValidator,
+} from './lib/validators';
 import {
   canAccessService,
   requireAuthorizationContext,
+  requireRole,
   type AuthorizationContext,
 } from './lib/authz';
-import { apiCostEventDoc, apiUsageRecordDoc } from './lib/returns';
+import { apiCostEventDoc, apiUsageRecordDoc, costReconciliationDoc } from './lib/returns';
 import { fail } from './lib/errors';
 import { newId } from './lib/ids';
 import { computeCostMinor } from './lib/cost';
@@ -273,5 +279,132 @@ export const recordCostEvent = internalMutation({
       createdAt: Date.now(),
     });
     return { status: 'RECORDED' as const, costEventId: args.costEventId, amountMinor };
+  },
+});
+
+// --- Ambiguous vendor delivery reconciliation -------------------------------
+//
+// When a vendor call's outcome is uncertain (for example a timeout after the
+// vendor may already have charged), API Hub must NOT record a second charge.
+// The ambiguity is durably held in an OPEN reconciliation and resolved to
+// exactly one outcome. There is at most one reconciliation per cost event.
+
+export const recordAmbiguousDelivery = internalMutation({
+  args: {
+    costEventId: v.string(),
+    vendorId: v.string(),
+    connectorId: v.string(),
+    requestId: v.string(),
+    correlationId: v.string(),
+    causationId: v.optional(v.string()),
+    idempotencyKey: v.string(),
+    ambiguousReason: v.string(),
+  },
+  returns: v.union(
+    v.object({ status: v.literal('EXISTING'), reconciliationId: v.string() }),
+    v.object({ status: v.literal('OPENED'), reconciliationId: v.string() }),
+  ),
+  handler: async (ctx, args) => {
+    // One reconciliation per cost event. A repeat is idempotent.
+    const existing = await ctx.db
+      .query('costReconciliations')
+      .withIndex('by_costEventId', (q) => q.eq('costEventId', args.costEventId))
+      .first();
+    if (existing) {
+      return { status: 'EXISTING' as const, reconciliationId: existing.reconciliationId };
+    }
+    const reconciliationId = newId('rec');
+    await ctx.db.insert('costReconciliations', {
+      reconciliationId,
+      costEventId: args.costEventId,
+      vendorId: args.vendorId,
+      connectorId: args.connectorId,
+      requestId: args.requestId,
+      correlationId: args.correlationId,
+      ...(args.causationId !== undefined ? { causationId: args.causationId } : {}),
+      idempotencyKey: args.idempotencyKey,
+      ambiguousReason: args.ambiguousReason,
+      status: 'OPEN',
+      createdAt: Date.now(),
+    });
+    return { status: 'OPENED' as const, reconciliationId };
+  },
+});
+
+export const resolveAmbiguousDelivery = internalMutation({
+  args: {
+    reconciliationId: v.string(),
+    resolution: costReconciliationResolutionValidator,
+    resolvedBy: v.string(),
+  },
+  returns: v.object({
+    reconciliationId: v.string(),
+    status: v.literal('RESOLVED'),
+    resolution: costReconciliationResolutionValidator,
+  }),
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query('costReconciliations')
+      .withIndex('by_reconciliationId', (q) => q.eq('reconciliationId', args.reconciliationId))
+      .first();
+    if (!row) {
+      fail('NOT_FOUND', 'Reconciliation not found.', {
+        reconciliationId: args.reconciliationId,
+      });
+    }
+    if (row.status === 'RESOLVED') {
+      // Same outcome is idempotent; a different outcome is a conflict.
+      if (row.resolution === args.resolution) {
+        return {
+          reconciliationId: row.reconciliationId,
+          status: 'RESOLVED' as const,
+          resolution: args.resolution,
+        };
+      }
+      fail('CONFLICT', 'Reconciliation already resolved with a different outcome.', {
+        reconciliationId: args.reconciliationId,
+      });
+    }
+    await ctx.db.patch(row._id, {
+      status: 'RESOLVED',
+      resolution: args.resolution,
+      resolvedBy: args.resolvedBy,
+      resolvedAt: Date.now(),
+    });
+    return {
+      reconciliationId: row.reconciliationId,
+      status: 'RESOLVED' as const,
+      resolution: args.resolution,
+    };
+  },
+});
+
+export const getReconciliation = internalQuery({
+  args: { reconciliationId: v.string() },
+  returns: v.union(costReconciliationDoc, v.null()),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, ['admin', 'operator', 'viewer']);
+    return await ctx.db
+      .query('costReconciliations')
+      .withIndex('by_reconciliationId', (q) => q.eq('reconciliationId', args.reconciliationId))
+      .first();
+  },
+});
+
+export const listReconciliationsByStatus = internalQuery({
+  args: {
+    status: v.union(v.literal('OPEN'), v.literal('RESOLVED')),
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(costReconciliationDoc),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, ['admin', 'operator', 'viewer']);
+    const limit = Math.min(Math.max(args.limit ?? 100, 1), 500);
+    return await ctx.db
+      .query('costReconciliations')
+      .withIndex('by_status', (q) => q.eq('status', args.status))
+      .take(limit);
   },
 });

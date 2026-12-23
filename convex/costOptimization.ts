@@ -361,10 +361,20 @@ export const recordExportReceipt = internalMutation({
     contractVersion: v.string(),
     schemaVersion: v.string(),
     correlationId: v.string(),
+    idempotencyKey: v.optional(v.string()),
     actor: v.string(),
   },
   returns: v.string(),
   handler: async (ctx, args) => {
+    // Idempotent export receipt: a repeated idempotency key returns the
+    // existing receipt and never records a second export of the same batch.
+    if (args.idempotencyKey !== undefined) {
+      const existing = await ctx.db
+        .query('costExportReceipts')
+        .withIndex('by_idempotencyKey', (q) => q.eq('idempotencyKey', args.idempotencyKey))
+        .first();
+      if (existing) return existing.exportReceiptId;
+    }
     const exportReceiptId = newId('exp');
     await ctx.db.insert('costExportReceipts', {
       exportReceiptId,
@@ -376,6 +386,7 @@ export const recordExportReceipt = internalMutation({
       contractVersion: args.contractVersion,
       schemaVersion: args.schemaVersion,
       correlationId: args.correlationId,
+      ...(args.idempotencyKey !== undefined ? { idempotencyKey: args.idempotencyKey } : {}),
       exportedAt: Date.now(),
     });
     await writeAuditEvent(ctx, {

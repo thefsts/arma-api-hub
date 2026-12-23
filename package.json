@@ -13,6 +13,7 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
+    "convex:typecheck": "tsc -p convex/tsconfig.json --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
@@ -21,10 +22,11 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "secret:scan": "node scripts/secret-scan.mjs",
-    "deps:check": "node scripts/dependency-check.mjs",
+    "deps:check": "node scripts/dependency-check.mjs && pnpm deps:audit && pnpm sbom",
     "convex:guardrails": "node scripts/convex-guardrails.mjs",
-    "sbom": "node scripts/generate-sbom.mjs",
-    "validate": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm convex:guardrails && pnpm test && pnpm build && pnpm secret:scan && pnpm deps:check"
+    "validate": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm convex:typecheck && pnpm convex:guardrails && pnpm test && pnpm build && pnpm secret:scan && pnpm deps:check",
+    "sbom": "node scripts/sbom.mjs",
+    "deps:audit": "pnpm audit --audit-level high"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
