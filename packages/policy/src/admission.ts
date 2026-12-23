@@ -117,10 +117,9 @@ export async function admitServiceRequest(input: AdmissionInput): Promise<Admiss
   if (!credential.ok) {
     return { ok: false, code: credential.code };
   }
-
-  // 4b. Credential-to-service binding (DEF-002): a key may only sign for the
-  //     service that owns it. A valid key used to impersonate another service
-  //     is rejected before any body/signature work.
+  // 4b. Service-identity binding: a key may only sign for the service that
+  //     owns it. Without this check a valid key belonging to service A could
+  //     sign an envelope that claims to be service B and inherit B's policy.
   if (credential.record.serviceId !== envelope.serviceId) {
     return {
       ok: false,
@@ -136,8 +135,8 @@ export async function admitServiceRequest(input: AdmissionInput): Promise<Admiss
   }
 
   // 6. Canonical signature verification (timing-safe, clock-skew bounded).
-  //    DEF-008: the signature metadata must reference the same key the envelope
-  //    is verified against; a mismatch is a malformed/forged envelope.
+  //    The signature metadata must reference the same key the envelope is
+  //    verified against; a mismatch is a malformed/forged envelope.
   if (envelope.signature.keyId !== envelope.keyId) {
     return { ok: false, code: 'SIGNATURE_INVALID', detail: { reason: 'SIGNATURE_KEY_MISMATCH' } };
   }

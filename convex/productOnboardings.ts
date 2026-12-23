@@ -14,17 +14,19 @@
 // internal mutations. Nothing here is client-callable.
 
 import { v } from 'convex/values';
-import { internalMutation, internalQuery } from './_generated/server';
-import type { QueryCtx } from './_generated/server';
+import { internalAction, internalMutation, internalQuery } from './_generated/server';
+import type { ActionCtx, QueryCtx } from './_generated/server';
+import { internal } from './_generated/api';
 import { onboardingStateValidator } from './lib/validators';
 import {
   requireAuthorizationContext,
+  requireGovernedAdminAuthority,
   requireServiceScope,
   requireServiceDelegation,
-  requireAdminAuthority,
   requireEnvironment,
   filterByServiceScope,
 } from './lib/authz';
+import { writeAuditEvent, isAuthorizationDenial, errorCode } from './lib/audit';
 import { fail } from './lib/errors';
 import { newId } from './lib/ids';
 import {
@@ -155,8 +157,7 @@ export const register = internalMutation({
     // self-register a product (SERVICE principals do not hold admin authority),
     // and an administrator scoped to one service can never bind another
     // service's routing identity. Fail closed before touching durable authority.
-    const authz = await requireAuthorizationContext(ctx);
-    requireAdminAuthority(authz);
+    const authz = await requireGovernedAdminAuthority(ctx);
     requireEnvironment(authz, args.environment);
     requireServiceScope(authz, args.hubRoutingIdentity);
 
@@ -215,6 +216,21 @@ export const register = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+    // Individual audit attribution: the verified principal that created this
+    // routing authority is recorded in the same transaction as the write.
+    await writeAuditEvent(ctx, {
+      actor: authz.principalId,
+      action: 'onboarding.register',
+      targetType: 'productOnboarding',
+      targetId: onboardingId,
+      outcome: 'SUCCESS',
+      metadata: {
+        environment: args.environment,
+        tenantId: args.tenantId,
+        serviceId: args.hubRoutingIdentity,
+        status: 'PROPOSED',
+      },
+    });
     return onboardingId;
   },
 });
@@ -232,8 +248,7 @@ export const advanceState = internalMutation({
     // administrator authority AND authorization for the onboarding's
     // environment. A service identity (the product's own routing identity) can
     // never advance its own onboarding toward ACTIVE.
-    const authz = await requireAuthorizationContext(ctx);
-    requireAdminAuthority(authz);
+    const authz = await requireGovernedAdminAuthority(ctx);
     const record = await ctx.db
       .query('productOnboardings')
       .withIndex('by_onboardingId', (q) => q.eq('onboardingId', args.onboardingId))
@@ -257,6 +272,19 @@ export const advanceState = internalMutation({
       history,
       updatedAt: Date.now(),
     });
+    await writeAuditEvent(ctx, {
+      actor: authz.principalId,
+      action: 'onboarding.advance_state',
+      targetType: 'productOnboarding',
+      targetId: record.onboardingId,
+      outcome: 'SUCCESS',
+      metadata: {
+        environment: record.environment,
+        serviceId: record.hubRoutingIdentity,
+        status: args.to,
+        reason: `${record.state}->${args.to}`,
+      },
+    });
     return record.onboardingId;
   },
 });
@@ -276,8 +304,7 @@ export const setLifecycleState = internalMutation({
     // Suspension/revocation is a privileged control-plane action. Require HUMAN
     // administrator authority AND authorization for the onboarding's
     // environment.
-    const authz = await requireAuthorizationContext(ctx);
-    requireAdminAuthority(authz);
+    const authz = await requireGovernedAdminAuthority(ctx);
     const record = await ctx.db
       .query('productOnboardings')
       .withIndex('by_onboardingId', (q) => q.eq('onboardingId', args.onboardingId))
@@ -295,7 +322,150 @@ export const setLifecycleState = internalMutation({
       history,
       updatedAt: Date.now(),
     });
+    await writeAuditEvent(ctx, {
+      actor: authz.principalId,
+      action: 'onboarding.set_lifecycle_state',
+      targetType: 'productOnboarding',
+      targetId: record.onboardingId,
+      outcome: 'SUCCESS',
+      metadata: {
+        environment: record.environment,
+        serviceId: record.hubRoutingIdentity,
+        status: args.state,
+        reason: `from:${record.state}`,
+      },
+    });
     return record.onboardingId;
+  },
+});
+
+// --- Governed administrative entry points (durable denial audit) -------------
+//
+// The three privileged mutations above are the authoritative authorization
+// boundary: they fail closed and throw. Because Convex rolls back a mutation
+// that throws, a `DENIED` audit row cannot be persisted in the same
+// transaction as the rejection.
+//
+// These ACTIONS are the governed entry points. An action is not transactional,
+// so it can:
+//
+//   1. call the authoritative mutation (which still decides and still throws);
+//   2. on an AUTHORIZATION denial (UNAUTHENTICATED / FORBIDDEN) only, commit a
+//      `DENIED` audit row in a separate transaction via the internal
+//      `audit.recordDeniedAdministration` sink;
+//   3. rethrow the ORIGINAL denial unchanged.
+//
+// Authorization is NOT weakened: the decision is still made by the mutation,
+// the caller still receives the same structured denial, and the sink grants
+// nothing. Ordinary business errors (NOT_FOUND, CONFLICT, VALIDATION_FAILED)
+// are not recorded as administrative denials — they are rethrown as-is.
+
+/**
+ * Record a rejected administrative attempt, then rethrow the original error.
+ * Only authorization denials are recorded. Never swallows the denial.
+ */
+async function recordDenialAndRethrow(
+  ctx: ActionCtx,
+  error: unknown,
+  input: {
+    action: string;
+    targetType: string;
+    targetId: string;
+    metadata?: Record<string, string>;
+  },
+): Promise<never> {
+  if (isAuthorizationDenial(error)) {
+    const reason = errorCode(error) ?? 'FORBIDDEN';
+    await ctx.runMutation(internal.audit.recordDeniedAdministration, {
+      action: input.action,
+      targetType: input.targetType,
+      targetId: input.targetId,
+      reason,
+      ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+    });
+  }
+  throw error;
+}
+
+/**
+ * Governed entry point for `register`. Records a durable DENIED audit row when
+ * a caller is rejected for lack of administrative authority, then rethrows.
+ */
+export const registerGoverned = internalAction({
+  args: {
+    onboardingId: v.optional(v.string()),
+    productId: v.string(),
+    tenantId: v.string(),
+    environment: v.string(),
+    hubRoutingIdentity: v.string(),
+    allowedScopes: v.array(v.string()),
+    allowedOperations: v.array(v.string()),
+    credentialReference: v.string(),
+    contractVersion: v.string(),
+    credentialExpiresAt: v.optional(v.number()),
+  },
+  returns: v.string(),
+  handler: async (ctx, args): Promise<string> => {
+    try {
+      return await ctx.runMutation(internal.productOnboardings.register, args);
+    } catch (error) {
+      return await recordDenialAndRethrow(ctx, error, {
+        action: 'onboarding.register',
+        targetType: 'productOnboarding',
+        targetId: args.onboardingId ?? `${args.productId}:${args.tenantId}:${args.environment}`,
+        metadata: {
+          environment: args.environment,
+          tenantId: args.tenantId,
+          serviceId: args.hubRoutingIdentity,
+        },
+      });
+    }
+  },
+});
+
+/**
+ * Governed entry point for `advanceState`. Records a durable DENIED audit row
+ * when a caller is rejected for lack of administrative authority, then rethrows.
+ */
+export const advanceStateGoverned = internalAction({
+  args: { onboardingId: v.string(), to: onboardingStateValidator },
+  returns: v.string(),
+  handler: async (ctx, args): Promise<string> => {
+    try {
+      return await ctx.runMutation(internal.productOnboardings.advanceState, args);
+    } catch (error) {
+      return await recordDenialAndRethrow(ctx, error, {
+        action: 'onboarding.advance_state',
+        targetType: 'productOnboarding',
+        targetId: args.onboardingId,
+        metadata: { status: args.to },
+      });
+    }
+  },
+});
+
+/**
+ * Governed entry point for `setLifecycleState`. Records a durable DENIED audit
+ * row when a caller is rejected for lack of administrative authority, then
+ * rethrows.
+ */
+export const setLifecycleStateGoverned = internalAction({
+  args: {
+    onboardingId: v.string(),
+    state: v.union(v.literal('SUSPENDED'), v.literal('REVOKED')),
+  },
+  returns: v.string(),
+  handler: async (ctx, args): Promise<string> => {
+    try {
+      return await ctx.runMutation(internal.productOnboardings.setLifecycleState, args);
+    } catch (error) {
+      return await recordDenialAndRethrow(ctx, error, {
+        action: 'onboarding.set_lifecycle_state',
+        targetType: 'productOnboarding',
+        targetId: args.onboardingId,
+        metadata: { status: args.state },
+      });
+    }
   },
 });
 

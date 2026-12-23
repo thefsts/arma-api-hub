@@ -66,6 +66,73 @@ export async function getVerifiedSubject(ctx: QueryCtx | MutationCtx): Promise<s
   return identity.subject;
 }
 
+// --- MFA assurance -----------------------------------------------------------
+
+/**
+ * Second-factor authentication methods accepted in the verified identity's
+ * `amr` (Authentication Methods References) claim. A single password (`pwd`)
+ * is deliberately NOT sufficient for a governed administrative action.
+ */
+const SECOND_FACTOR_AMR: ReadonlySet<string> = new Set([
+  'otp',
+  'totp',
+  'sms',
+  'mfa',
+  'hwk',
+  'swk',
+  'webauthn',
+  'passkey',
+  'u2f',
+  'phone',
+]);
+
+/** `acr` (Authentication Context Class Reference) values that assert MFA. */
+const MFA_ACR: ReadonlySet<string> = new Set(['mfa', 'aal2']);
+
+/**
+ * True when the verified identity carries an MFA assurance claim.
+ *
+ * The Hub does not run its own identity provider (there is no separate Clerk
+ * application for the headless Hub). MFA assurance is therefore taken from the
+ * standard OpenID Connect claims that the trusted issuer asserts and Convex
+ * verifies as part of the signed token:
+ *
+ *   * `amr` must include a second factor beyond a single password; or
+ *   * `acr` must assert a multi-factor level (`mfa` or `aal2`).
+ *
+ * Fails CLOSED: an identity that carries neither claim is NOT treated as
+ * MFA-assured. This is required for every governed administrative action.
+ */
+export async function hasMfaAssurance(ctx: QueryCtx | MutationCtx): Promise<boolean> {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) return false;
+  const amr = identity['amr'];
+  if (Array.isArray(amr)) {
+    for (const method of amr) {
+      if (typeof method === 'string' && SECOND_FACTOR_AMR.has(method.toLowerCase())) {
+        return true;
+      }
+    }
+  }
+  const acr = identity['acr'];
+  if (typeof acr === 'string' && MFA_ACR.has(acr.toLowerCase())) return true;
+  return false;
+}
+
+/**
+ * Require a verified MFA assurance claim. Fails closed when the identity is
+ * unauthenticated or carries no second-factor assertion.
+ */
+export async function requireMfaAssurance(ctx: QueryCtx | MutationCtx): Promise<void> {
+  if (!(await hasMfaAssurance(ctx))) {
+    fail(
+      'FORBIDDEN',
+      'Multi-factor authentication assurance is required for this administrative action.',
+      { reason: 'MFA_REQUIRED' },
+    );
+  }
+}
+
 /**
  * Resolve a durable authorization binding into an enforcement context. Returns
  * null when no ACTIVE binding exists for the principal.
@@ -179,6 +246,24 @@ export function requireAdminAuthority(ctx: AuthorizationContext): void {
     fail('FORBIDDEN', 'Onboarding administration requires a human administrator.');
   }
   requireRole(ctx, ['admin']);
+}
+
+/**
+ * Governed administrative authority: the single entry point for privileged
+ * control-plane mutations. Combines the durable HUMAN-admin role check with a
+ * verified MFA assurance claim, and returns the resolved context so the caller
+ * can attribute its audit record to the individual principal.
+ *
+ * Fails closed at every step: unverified identity, missing binding, non-human
+ * or non-admin principal, or missing MFA assurance all deny.
+ */
+export async function requireGovernedAdminAuthority(
+  ctx: QueryCtx | MutationCtx,
+): Promise<AuthorizationContext> {
+  const authz = await requireAuthorizationContext(ctx);
+  requireAdminAuthority(authz);
+  await requireMfaAssurance(ctx);
+  return authz;
 }
 
 export function requireSystemScope(ctx: AuthorizationContext, systemId: string): void {

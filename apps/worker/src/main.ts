@@ -69,9 +69,9 @@ async function main(): Promise<void> {
     intervalMs: config.API_HUB_WORKER_POLL_INTERVAL_MS,
     tick,
     onTickError: (error: unknown) => {
-      log.warn('worker.tick_failed', {
-        errorClass: 'INTERNAL',
-        errorCode: error instanceof Error ? error.message : 'UNKNOWN_TICK_ERROR',
+      log.error('worker.tick.failed', {
+        errorClass: 'WORKER_TICK_FAILED',
+        errorCode: error instanceof Error ? error.message.slice(0, 64) : 'UNKNOWN',
       });
     },
     onStop: () => {
@@ -79,12 +79,13 @@ async function main(): Promise<void> {
     },
   });
 
+  loop.start();
+
   const shutdown = (): void => {
     void loop.stop();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  loop.start();
 }
 
 main().catch((error: unknown) => {

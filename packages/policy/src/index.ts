@@ -122,23 +122,20 @@ export function evaluatePolicy(registry: PolicyRegistry, request: PolicyRequest)
     };
   }
 
-  // Tenant isolation (DEF-003): a tenant-scoped service MUST carry a tenant,
-  // and the tenant must fall within the service's declared authorized scope.
-  // A REGULATED service must also always carry a tenant, even when it declares
-  // no explicit authorized-tenant list. Absence of a tenant is enforced here,
-  // not only inside the `if (request.tenant)` branch.
-  const authorizedTenants = record.authorizedTenantIds;
-  const tenantScoped = authorizedTenants !== undefined && authorizedTenants.length > 0;
+  // Tenant isolation: a tenant-scoped request must carry a tenant, and the
+  // tenant must fall within the service's declared authorized scope when the
+  // service is tenant-scoped. A service that declares an authorized tenant set
+  // (or is classified REGULATED) MUST carry a tenant scope: an absent tenant
+  // is denied rather than silently treated as "unscoped".
+  const authorized = record.authorizedTenantIds;
+  const tenantScoped = authorized !== undefined && authorized.length > 0;
   if (request.tenant) {
-    if (tenantScoped && !authorizedTenants.includes(request.tenant.tenantId)) {
+    if (authorized !== undefined && tenantScoped && !authorized.includes(request.tenant.tenantId)) {
       return {
         ok: false,
         code: 'TENANT_MISMATCH',
         detail: { tenantId: request.tenant.tenantId },
       };
-    }
-    if (record.classification === 'REGULATED' && !request.tenant.tenantId) {
-      return { ok: false, code: 'TENANT_REQUIRED' };
     }
   } else if (tenantScoped || record.classification === 'REGULATED') {
     return { ok: false, code: 'TENANT_REQUIRED' };

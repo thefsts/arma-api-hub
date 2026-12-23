@@ -387,3 +387,59 @@ export function unmappedDenialCodes(): readonly string[] {
   }
   return Object.freeze(missing);
 }
+
+/**
+ * Internal error codes emitted by the ARMA API Hub runtime and by the Chat 6
+ * admission / policy / auth packages, normalised onto the closed denial
+ * vocabulary. Mirrors `contracts/governed-product/hub-api-error-alias.json`.
+ *
+ * These aliases do NOT expand the bounded vocabulary: each target is already a
+ * canonical code in `DENIAL_MAPPING`, so it keeps exactly one bounded failure
+ * and one retry disposition. An unmapped code still FAILS CLOSED.
+ */
+export const HUB_API_ERROR_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  CREDENTIAL_UNKNOWN: 'AUTHENTICATION_FAILED',
+  CREDENTIAL_SERVICE_MISMATCH: 'AUTHENTICATION_FAILED',
+  AUDIENCE_MISMATCH: 'AUTHENTICATION_FAILED',
+  SIGNATURE_INVALID: 'AUTHENTICATION_FAILED',
+  SIGNATURE_KEY_MISMATCH: 'AUTHENTICATION_FAILED',
+  SIGNATURE_ALGORITHM_UNSUPPORTED: 'AUTHENTICATION_FAILED',
+  SIGNATURE_INPUT_INVALID: 'AUTHENTICATION_FAILED',
+  SIGNATURE_TIMESTAMP_INVALID: 'AUTHENTICATION_FAILED',
+  SIGNATURE_CLOCK_SKEW_EXCEEDED: 'AUTHENTICATION_FAILED',
+  SIGNATURE_NONCE_INVALID: 'AUTHENTICATION_FAILED',
+  SIGNATURE_BODY_HASH_INVALID: 'AUTHENTICATION_FAILED',
+  SIGNATURE_SIGNATURE_MISMATCH: 'AUTHENTICATION_FAILED',
+  ENVELOPE_INVALID: 'VALIDATION_FAILED',
+  BODY_HASH_MISMATCH: 'INTEGRITY_FAILED',
+  SCHEMA_VERSION_UNSUPPORTED: 'UNSUPPORTED_VERSION',
+  NONCE_REPLAYED: 'REPLAY_DENIED',
+  POLICY_DENIED: 'AUTHORIZATION_DENIED',
+  TENANT_REQUIRED: 'TENANT_DENIED',
+  TENANT_MISMATCH: 'TENANT_DENIED',
+  CAPABILITY_MISSING: 'AUTHORIZATION_DENIED',
+  CAPABILITY_DIRECTION_MISMATCH: 'AUTHORIZATION_DENIED',
+  CLASSIFICATION_EXCEEDED: 'AUTHORIZATION_DENIED',
+  DESTINATION_NOT_ALLOWED: 'AUTHORIZATION_DENIED',
+  SERVICE_UNKNOWN: 'AUTHORIZATION_DENIED',
+  KILL_SWITCH_ENGAGED: 'ROLLOUT_BLOCKED',
+  SERVICE_NOT_ACTIVE: 'ROLLOUT_BLOCKED',
+  SERVICE_NOT_APPROVED: 'ROLLOUT_BLOCKED',
+  ENVIRONMENT_MISMATCH: 'ENVIRONMENT_DENIED',
+  INGRESS_NOT_CONFIGURED: 'DEPENDENCY_UNAVAILABLE',
+  RECEIPT_SIGNING_NOT_CONFIGURED: 'DEPENDENCY_UNAVAILABLE',
+});
+
+const KNOWN_DENIAL_CODE_SET = new Set<string>([...CORE_DENIAL_CODES, ...HUB_DENIAL_CODES]);
+
+/**
+ * Normalise a Hub-runtime / admission error code onto the closed denial
+ * vocabulary. Returns the code unchanged when it is already canonical, the
+ * alias target when one exists, or `null` when the code is unrecognised (the
+ * caller must then FAIL CLOSED).
+ */
+export function normalizeHubErrorCode(code: string): string | null {
+  if (KNOWN_DENIAL_CODE_SET.has(code)) return code;
+  const alias = HUB_API_ERROR_ALIASES[code];
+  return alias ?? null;
+}

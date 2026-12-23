@@ -789,7 +789,7 @@ http.route({
       return errorResponse('INVALID_QUERY', 400);
     }
     const limit = body['limit'] === undefined ? undefined : num(body, 'limit');
-    if (body['limit'] !== undefined && (limit === null || limit < 1)) {
+    if (limit === null || (limit !== undefined && limit < 1)) {
       return errorResponse('INVALID_LIMIT', 400);
     }
     try {
@@ -1064,16 +1064,16 @@ http.route({
         providerMessageId,
         systemId: systemId as 'QUALIVANTA' | 'REGIVANTA' | 'OPERON_CRM',
         scope: scope as 'TENANT' | 'SYSTEM',
-        ...(tenantId !== undefined ? { tenantId } : {}),
+        ...(typeof tenantId === 'string' ? { tenantId } : {}),
         environment: environment as 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION',
         serviceId,
         messageRef,
         correlationId,
-        ...(causationId !== undefined ? { causationId } : {}),
+        ...(typeof causationId === 'string' ? { causationId } : {}),
         idempotencyKey,
         senderDomain,
-        ...(destinationEndpointId !== undefined ? { destinationEndpointId } : {}),
-        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(typeof destinationEndpointId === 'string' ? { destinationEndpointId } : {}),
+        ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
       })
       .catch(() => null);
     if (result === null) return errorResponse('OWNERSHIP_REJECTED', 409);

@@ -38,8 +38,6 @@ export const configSchema = z.object({
     .enum(['HMAC-SHA256', 'ED25519', 'ECDSA-P256-SHA256'])
     .default('HMAC-SHA256'),
   // Fail-closed defaults: outbound delivery is disabled unless explicitly enabled.
-  // DEF-007: use the strict boolean flag (not `z.coerce.boolean()`, which treats
-  // the string "false" as truthy) so a kill switch cannot silently flip.
   API_HUB_OUTBOUND_DELIVERY_DISABLED: booleanFlag(true),
   API_HUB_CONNECTOR_DELIVERY_DISABLED: booleanFlag(true),
 

@@ -51,7 +51,7 @@ export type CredentialCheck =
 /**
  * Check whether a credential may currently be used to verify a request.
  *
- * Fails closed on every non-usable state (DEF-001):
+ * Fails closed on every non-usable state:
  *   * unknown key id            -> CREDENTIAL_UNKNOWN
  *   * REVOKED                   -> CREDENTIAL_REVOKED
  *   * EXPIRED state             -> CREDENTIAL_EXPIRED

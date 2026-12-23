@@ -92,9 +92,8 @@ export class InMemoryNonceRepository implements NonceRepository {
     }
     const key = `${scope}:${nonce}`;
     if (this.seen.has(key)) return false;
-    // DEF-009: bound retained entries so a flood of unique nonces inside the
-    // validity window cannot grow this map without limit. Evict expired first
-    // (above), then the oldest retained entries.
+    // Bound retained entries so a flood of unique nonces inside the validity
+    // window cannot grow this map without limit.
     while (this.seen.size >= this.maxEntries) {
       const oldest = this.seen.keys().next();
       if (oldest.done === true) break;
@@ -136,8 +135,8 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
   ): Promise<'FRESH' | 'DUPLICATE' | 'CONFLICT'> {
     const existing = this.records.get(`${scope}:${key}`);
     if (!existing) return 'FRESH';
-    // DEF-009: expired idempotency records no longer block a fresh attempt;
-    // otherwise the registry would retain keys forever.
+    // Expired idempotency records no longer block a fresh attempt; otherwise
+    // the registry would retain keys forever.
     if (existing.expiresAt <= this.now()) {
       this.records.delete(`${scope}:${key}`);
       return 'FRESH';
@@ -147,8 +146,8 @@ export class InMemoryIdempotencyRepository implements IdempotencyRepository {
 
   async record(scope: string, key: string, requestHash: string, outcomeRef: string): Promise<void> {
     const t = this.now();
-    // DEF-009: evict expired entries, then the oldest insertions, so the
-    // registry is bounded under sustained unique-key traffic.
+    // Evict expired entries, then the oldest insertions, so the registry is
+    // bounded under sustained unique-key traffic.
     if (this.records.size >= this.maxEntries) {
       for (const [recordKey, record] of this.records) {
         if (record.expiresAt <= t) this.records.delete(recordKey);

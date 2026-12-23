@@ -1,71 +1,78 @@
-// ARMA API Hub — single-flight worker loop with graceful drain.
+// ARMA API Hub — durable worker poll loop.
 //
-// DEF-006: the worker previously drove its tick with a bare `setInterval` that
-// could overlap two ticks, swallow rejections, and abandon in-flight work on
-// shutdown. This loop guarantees:
+// The loop is a small, deterministic state machine so it can be unit tested
+// without real timers or a running process. Guarantees:
 //
-//   * single-flight: a tick never starts while a previous tick is still running;
-//   * no unhandled rejections: a tick failure is routed to `onTickError`;
-//   * graceful drain: `stop()` clears the timer, awaits any in-flight tick, and
-//     is idempotent across repeated signals.
+//   * SINGLE-FLIGHT: a tick that has not settled blocks the next scheduled
+//     tick, so a slow tick can never overlap a second one and reserve the same
+//     job twice.
+//   * NO UNHANDLED REJECTIONS: a tick failure is reported through
+//     `onTickError` and never escapes as an unhandled promise rejection that
+//     would terminate the worker.
+//   * GRACEFUL DRAIN: `stop()` stops scheduling and resolves only after the
+//     in-flight tick (if any) has settled. `stop()` is idempotent.
 
 export interface WorkerLoopOptions {
+  /** Poll interval in ms. */
   readonly intervalMs: number;
+  /** One unit of work. May reject; rejections are routed to `onTickError`. */
   readonly tick: () => Promise<void>;
-  readonly onTickError?: (error: unknown) => void;
+  /** Called for every failed tick. Must not throw. */
+  readonly onTickError: (error: unknown) => void;
+  /** Called exactly once after the loop has drained. */
   readonly onStop?: () => void;
 }
 
 export interface WorkerLoop {
+  /** Begin scheduling ticks. Idempotent. */
   start(): void;
+  /** Stop scheduling and resolve once the in-flight tick has settled. */
   stop(): Promise<void>;
+  /** True while the loop is scheduling ticks. */
   isRunning(): boolean;
+  /** True while a tick is in flight. */
   isTickInFlight(): boolean;
 }
 
 export function createWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
   let timer: ReturnType<typeof setInterval> | null = null;
-  let running = false;
   let inFlight: Promise<void> | null = null;
+  let stopping = false;
+  let stopped = false;
 
   const runTick = (): void => {
-    if (inFlight !== null) return;
-    const current = (async () => {
-      try {
-        await options.tick();
-      } catch (error) {
-        options.onTickError?.(error);
-      }
-    })();
-    inFlight = current;
-    void current.finally(() => {
-      if (inFlight === current) inFlight = null;
-    });
+    if (stopping || inFlight !== null) return;
+    inFlight = options
+      .tick()
+      .catch((error: unknown) => {
+        options.onTickError(error);
+      })
+      .finally(() => {
+        inFlight = null;
+      });
   };
 
   return {
     start(): void {
-      if (running) return;
-      running = true;
+      if (timer !== null || stopping) return;
       timer = setInterval(runTick, options.intervalMs);
     },
-    async stop(): Promise<void> {
-      if (running) {
-        running = false;
-        if (timer !== null) {
-          clearInterval(timer);
-          timer = null;
-        }
+    stop(): Promise<void> {
+      if (stopped) return Promise.resolve();
+      stopping = true;
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+      const drain = inFlight ?? Promise.resolve();
+      return drain.finally(() => {
+        if (stopped) return;
+        stopped = true;
         options.onStop?.();
-      }
-      // Drain any in-flight tick before resolving. Idempotent: repeated calls
-      // await the same in-flight promise and never invoke onStop twice.
-      if (inFlight !== null) {
-        await inFlight;
-      }
+      });
     },
     isRunning(): boolean {
-      return running;
+      return timer !== null;
     },
     isTickInFlight(): boolean {
       return inFlight !== null;

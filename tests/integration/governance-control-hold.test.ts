@@ -200,6 +200,9 @@ class RecordingQueue<T> implements Queue<T> {
   reserve(now: number): Promise<Job<T> | null> {
     return this.inner.reserve(now);
   }
+  reschedule(job: Job<T>): Promise<void> {
+    return this.inner.reschedule(job);
+  }
   ack(jobId: string): Promise<void> {
     return this.inner.ack(jobId);
   }

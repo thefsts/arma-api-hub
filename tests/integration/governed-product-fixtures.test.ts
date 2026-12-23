@@ -3,11 +3,20 @@
 // Proves the committed fixtures under contracts/governed-product/fixtures/v1.0.0
 // are internally consistent and verifiable with the shared receipt verifier, so
 // consumer systems (Chat 1 worker, Chat 4 certification) can rely on them.
+//
+// The fixture set covers all three trust boundaries:
+//   Product -> Hub   (arma-api-hub issuer)
+//   Hub -> Core      (arma-compliance-core issuer)
+//   Hub -> AI Hub    (SYNTHETIC aihub-synthetic-fixture issuer — real values are
+//                     a receiving-side blocker, see contracts/ai-hub/*)
+// plus negative compatibility fixtures that MUST be rejected fail-closed.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { aiExecutionCostReferenceSchema } from '@arma/contracts';
 import { verifySignedReceipt } from '@arma/compliance-core-client';
+import { validateGovernedManifest } from '@fsts/governed-product-client';
 
 const FIXTURE_DIR = 'contracts/governed-product/fixtures/v1.0.0';
 
@@ -15,33 +24,40 @@ function readJson<T>(name: string): T {
   return JSON.parse(readFileSync(join(FIXTURE_DIR, name), 'utf8')) as T;
 }
 
+interface VerificationBlock {
+  readonly issuer: string;
+  readonly keyId: string;
+  readonly secret: string;
+}
+
+interface BindingBlock {
+  readonly requestId: string;
+  readonly correlationId: string;
+  readonly governedBody: string;
+  readonly receivedBodyHash: string;
+  readonly acceptedAt: string;
+}
+
+interface CompatibilityFixture {
+  readonly file: string;
+  readonly kind: 'SIGNED_RECEIPT' | 'GOVERNED_MANIFEST';
+  readonly expectedOutcome: string;
+  readonly expectedReason?: string;
+  readonly expectedError?: string;
+}
+
 interface FixtureManifest {
   readonly fixtureSetVersion: string;
   readonly contractVersion: string;
   readonly apiVersion: string;
-  readonly verification: {
-    readonly issuer: string;
-    readonly keyId: string;
-    readonly secret: string;
-  };
-  readonly binding: {
-    readonly requestId: string;
-    readonly correlationId: string;
-    readonly governedBody: string;
-    readonly receivedBodyHash: string;
-    readonly acceptedAt: string;
-  };
-  readonly coreVerification: {
-    readonly issuer: string;
-    readonly keyId: string;
-    readonly secret: string;
-  };
-  readonly coreBinding: {
-    readonly requestId: string;
-    readonly correlationId: string;
-    readonly governedBody: string;
-    readonly receivedBodyHash: string;
-    readonly acceptedAt: string;
+  readonly verification: VerificationBlock;
+  readonly binding: BindingBlock;
+  readonly coreVerification: VerificationBlock;
+  readonly coreBinding: BindingBlock;
+  readonly aiHubVerification: VerificationBlock & { readonly synthetic: boolean };
+  readonly aiHubBinding: BindingBlock;
+  readonly compatibilityFixtures: {
+    readonly fixtures: readonly CompatibilityFixture[];
   };
 }
 
@@ -73,6 +89,19 @@ const coreBinding = {
   expectedBodyHash: manifest.coreBinding.receivedBodyHash,
 };
 
+const aiHubVerificationConfig = {
+  expectedIssuer: manifest.aiHubVerification.issuer,
+  secret: manifest.aiHubVerification.secret,
+  expectedKeyId: manifest.aiHubVerification.keyId,
+  now: () => Number(manifest.aiHubBinding.acceptedAt),
+};
+
+const aiHubBinding = {
+  expectedRequestId: manifest.aiHubBinding.requestId,
+  expectedCorrelationId: manifest.aiHubBinding.correlationId,
+  expectedBodyHash: manifest.aiHubBinding.receivedBodyHash,
+};
+
 describe('governed-product fixtures v1.0.0', () => {
   it('declares a compatible versioned fixture set', () => {
     expect(manifest.fixtureSetVersion).toBe('1.0.0');
@@ -98,6 +127,18 @@ describe('governed-product fixtures v1.0.0', () => {
       expect(result.receipt.status).toBe('REJECTED');
       expect(result.receipt.accepted).toBe(false);
       expect(result.receipt.reasonCode).toBe('POLICY_DENIED');
+    }
+  });
+
+  it('verifies the DUPLICATE receipt fixture (accepted=true, idempotent replay)', () => {
+    const raw = readFileSync(join(FIXTURE_DIR, 'signed-receipt.duplicate.json'), 'utf8');
+    const result = verifySignedReceipt(raw, binding, verificationConfig);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.receipt.status).toBe('DUPLICATE');
+      // A duplicate is ACCEPTED for processing — never a second side effect,
+      // and never a completion claim.
+      expect(result.receipt.accepted).toBe(true);
     }
   });
 
@@ -136,6 +177,42 @@ describe('governed-product fixtures v1.0.0', () => {
     expect(result.ok).toBe(false);
   });
 
+  it('verifies the AI Hub-boundary receipt triple (accepted / duplicate / rejected)', () => {
+    expect(manifest.aiHubVerification.synthetic).toBe(true);
+
+    for (const [file, status, accepted] of [
+      ['aihub-receipt.accepted.json', 'ACCEPTED', true],
+      ['aihub-receipt.duplicate.json', 'DUPLICATE', true],
+      ['aihub-receipt.rejected.json', 'REJECTED', false],
+    ] as const) {
+      const raw = readFileSync(join(FIXTURE_DIR, file), 'utf8');
+      const result = verifySignedReceipt(raw, aiHubBinding, aiHubVerificationConfig);
+      expect(result.ok, file).toBe(true);
+      if (result.ok) {
+        expect(result.receipt.status, file).toBe(status);
+        expect(result.receipt.accepted, file).toBe(accepted);
+      }
+    }
+  });
+
+  it('rejects an AI Hub receipt fixture verified with the Hub key material', () => {
+    const raw = readFileSync(join(FIXTURE_DIR, 'aihub-receipt.accepted.json'), 'utf8');
+    const result = verifySignedReceipt(raw, aiHubBinding, verificationConfig);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('RECEIPT_ISSUER_UNTRUSTED');
+  });
+
+  it('exposes a valid AI Hub cost-event reference fixture (no monetary amount)', () => {
+    const raw = readJson<Record<string, unknown>>('aihub-cost-reference.json');
+    const parsed = aiExecutionCostReferenceSchema.safeParse(raw);
+    expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true);
+    expect(raw['sourceHub']).toBe('FSTS_AI_HUB');
+    // The reference must never carry a monetary amount.
+    for (const forbidden of ['amount', 'amountMinor', 'currency', 'unitPrice', 'totalCost']) {
+      expect(Object.keys(raw), forbidden).not.toContain(forbidden);
+    }
+  });
+
   it('exposes health/readiness fixtures with expected states and freshness timestamps', () => {
     const hubAvailable = readJson<{
       status: string;
@@ -167,5 +244,37 @@ describe('governed-product fixtures v1.0.0', () => {
     );
     expect(coreNotReady.status).toBe('NOT_READY');
     expect(Number.isFinite(Number(coreNotReady.checkedAt))).toBe(true);
+  });
+});
+
+describe('governed-product compatibility fixtures (must reject fail-closed)', () => {
+  const compat = manifest.compatibilityFixtures.fixtures;
+
+  it('declares at least one fixture per unsupported version dimension', () => {
+    expect(compat.length).toBeGreaterThanOrEqual(4);
+    for (const fixture of compat) {
+      expect(fixture.expectedOutcome).toBe('REJECTED');
+    }
+  });
+
+  it('rejects a correctly signed receipt with an unsupported schemaVersion', () => {
+    const entry = compat.find((f) => f.file.endsWith('unsupported-receipt-schema-version.json'));
+    expect(entry).toBeDefined();
+    const raw = readFileSync(join(FIXTURE_DIR, entry!.file), 'utf8');
+    const result = verifySignedReceipt(raw, binding, verificationConfig);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe('RECEIPT_SCHEMA_VERSION_UNSUPPORTED');
+      expect(result.reason).toBe(entry!.expectedReason);
+    }
+  });
+
+  it('rejects manifests with an unsupported contract/api/core version', () => {
+    const manifestFixtures = compat.filter((f) => f.kind === 'GOVERNED_MANIFEST');
+    expect(manifestFixtures.length).toBe(3);
+    for (const entry of manifestFixtures) {
+      const raw = readJson<unknown>(entry.file);
+      expect(() => validateGovernedManifest(raw), entry.file).toThrow();
+    }
   });
 });

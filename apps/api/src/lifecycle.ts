@@ -1,32 +1,32 @@
-// ARMA API Hub — graceful shutdown lifecycle.
+// ARMA API Hub — API server shutdown lifecycle.
 //
-// DEF-010: the API entrypoint installed no SIGINT/SIGTERM handler, so a
-// termination signal killed the process without draining in-flight requests.
-// This handler closes the server exactly once and routes any close failure to
-// `onError` instead of producing an unhandled rejection.
+// A signal-triggered shutdown must close the HTTP server exactly once so
+// in-flight requests can drain instead of being cut off by an abrupt exit.
+// The handler is idempotent: repeated SIGINT/SIGTERM deliveries return the
+// same in-flight close promise rather than closing twice.
 
 export interface Closable {
-  close(): Promise<void>;
+  close(): Promise<unknown>;
 }
 
 /**
- * Create an idempotent shutdown handler. Repeated signals share the same close
- * promise; the target's `close()` is invoked at most once.
+ * Build an idempotent shutdown handler for a closable server. The returned
+ * function resolves once `close()` has settled; a close failure is routed to
+ * `onError` and never becomes an unhandled rejection.
  */
 export function createShutdownHandler(
   target: Closable,
   onError?: (error: unknown) => void,
 ): () => Promise<void> {
   let closing: Promise<void> | null = null;
-  return (): Promise<void> => {
+  return () => {
     if (closing !== null) return closing;
-    closing = (async () => {
-      try {
-        await target.close();
-      } catch (error) {
+    closing = target.close().then(
+      () => undefined,
+      (error: unknown) => {
         onError?.(error);
-      }
-    })();
+      },
+    );
     return closing;
   };
 }

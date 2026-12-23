@@ -29,6 +29,11 @@
       "status": "REJECTED"
     },
     {
+      "file": "signed-receipt.duplicate.json",
+      "kind": "SIGNED_RECEIPT",
+      "status": "DUPLICATE"
+    },
+    {
       "file": "hub-health.available.json",
       "kind": "HUB_HEALTH"
     },
@@ -57,6 +62,25 @@
       "file": "core-receipt.rejected.json",
       "kind": "CORE_SIGNED_RECEIPT",
       "status": "REJECTED"
+    },
+    {
+      "file": "aihub-receipt.accepted.json",
+      "kind": "AIHUB_SIGNED_RECEIPT",
+      "status": "ACCEPTED"
+    },
+    {
+      "file": "aihub-receipt.duplicate.json",
+      "kind": "AIHUB_SIGNED_RECEIPT",
+      "status": "DUPLICATE"
+    },
+    {
+      "file": "aihub-receipt.rejected.json",
+      "kind": "AIHUB_SIGNED_RECEIPT",
+      "status": "REJECTED"
+    },
+    {
+      "file": "aihub-cost-reference.json",
+      "kind": "AIHUB_COST_REFERENCE"
     }
   ],
   "coreVerification": {
@@ -72,5 +96,53 @@
     "governedBody": "{\"operation\":\"evidence.read\",\"subject\":\"SYNTH-CORE-FIXTURE\"}",
     "receivedBodyHash": "3c102a5266c549dd1caf701e1492491d889ba25ba353231a199f1d871a0a5a02",
     "acceptedAt": "1700000000000"
+  },
+  "aiHubVerification": {
+    "algorithm": "HMAC-SHA256",
+    "issuer": "aihub-synthetic-fixture",
+    "keyId": "aihub-fixture-key-0001",
+    "secret": "test-only-synthetic-aihub-fixture-secret",
+    "synthetic": true,
+    "note": "SYNTHETIC TEST-ONLY material for the API Hub -> FSTS AI Hub boundary. The real AI Hub receipt issuer, key id and rotation procedure are NOT confirmed and are a receiving-side blocker (thefsts/fsts-ai-hub#10). Never treat these values as an approved AI Hub identity and never use them in production."
+  },
+  "aiHubBinding": {
+    "requestId": "req-aihub-fixture-00001",
+    "correlationId": "corr-aihub-fixture-0001",
+    "governedBody": "{\"operation\":\"aihub.fixture.ping\",\"subject\":\"SYNTH-AIHUB-FIXTURE\"}",
+    "receivedBodyHash": "e6a130e21421537a09e95e5636f7949011e980df1dcaf9281d2c0617caa23328",
+    "acceptedAt": "1700000000000"
+  },
+  "compatibilityFixtures": {
+    "description": "Intentionally unsupported inputs. Each MUST be rejected fail-closed. They exist so consumers (Chat 4 certification) can prove version compatibility without inventing their own negative cases.",
+    "fixtures": [
+      {
+        "file": "compatibility/unsupported-receipt-schema-version.json",
+        "kind": "SIGNED_RECEIPT",
+        "expectedOutcome": "REJECTED",
+        "expectedReason": "RECEIPT_SCHEMA_VERSION_UNSUPPORTED",
+        "note": "Correctly signed receipt whose schemaVersion is 2.0.0 (unsupported)."
+      },
+      {
+        "file": "compatibility/unsupported-manifest-contract-version.json",
+        "kind": "GOVERNED_MANIFEST",
+        "expectedOutcome": "REJECTED",
+        "expectedError": "CONFIG_INVALID",
+        "note": "QUALIVANTA reference manifest with apiHubContractVersion 2.0.0."
+      },
+      {
+        "file": "compatibility/unsupported-manifest-api-version.json",
+        "kind": "GOVERNED_MANIFEST",
+        "expectedOutcome": "REJECTED",
+        "expectedError": "CONFIG_INVALID",
+        "note": "QUALIVANTA reference manifest with apiVersion 9.9.9."
+      },
+      {
+        "file": "compatibility/unsupported-manifest-core-version.json",
+        "kind": "GOVERNED_MANIFEST",
+        "expectedOutcome": "REJECTED",
+        "expectedError": "CONFIG_INVALID",
+        "note": "QUALIVANTA reference manifest with coreVersion 9.9.9."
+      }
+    ]
   }
 }

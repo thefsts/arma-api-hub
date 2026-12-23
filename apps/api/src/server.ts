@@ -30,6 +30,15 @@ async function main(): Promise<void> {
     void shutdown();
   });
   await app.listen({ port: config.API_HUB_API_PORT, host: '0.0.0.0' });
+
+  // Graceful, idempotent shutdown: repeated signals close the server exactly
+  // once and an in-flight request is allowed to finish.
+  const shutdown = createShutdownHandler(app, (error: unknown) => {
+    console.error('api: shutdown error', error instanceof Error ? error.message : 'unknown');
+    process.exitCode = 1;
+  });
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
 }
 main().catch((error: unknown) => {
   console.error('api: fatal startup error', error instanceof Error ? error.message : 'unknown');

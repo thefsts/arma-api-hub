@@ -1,5 +1,8 @@
 export { buildApp } from './app.js';
-export { createShutdownHandler, type Closable } from './lifecycle.js';
+export { InMemoryReplayGuard } from './replay.js';
+export type { ReplayGuard, InMemoryReplayGuardOptions } from './replay.js';
+export { createShutdownHandler } from './lifecycle.js';
+export type { Closable } from './lifecycle.js';
 export type {
   AcceptanceReceiptSigner,
   BuildAppOptions,

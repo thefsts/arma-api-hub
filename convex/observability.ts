@@ -282,9 +282,12 @@ export const getServiceHealth = internalQuery({
     requireServiceScope(authz, args.serviceId);
     requireEnvironment(authz, args.environment);
 
+    // The index is keyed by the closed environment union. An unrecognized
+    // environment matches no row and yields UNKNOWN (fail-closed).
+    const environment = args.environment as 'DEVELOPMENT' | 'PREVIEW' | 'PRODUCTION';
     const rows = await ctx.db
       .query('dependencyHealthSnapshots')
-      .withIndex('by_environment_observedAt', (q) => q.eq('environment', args.environment))
+      .withIndex('by_environment_observedAt', (q) => q.eq('environment', environment))
       .order('desc')
       .take(500);
 
@@ -1144,7 +1147,7 @@ export const enqueueOperationalExport = internalMutation({
     const violations = outboxHonestyViolations(parsed);
     if (violations.length > 0) {
       fail('VALIDATION_FAILED', 'Operational export payload asserts a forbidden claim.', {
-        violations: violations.slice(0, 5),
+        violations: violations.slice(0, 5).join('; '),
       });
     }
 

@@ -49,7 +49,8 @@ export const SAFE_METADATA_KEYS = new Set([
   'keyId',
   'algorithm',
   'killSwitchEngaged',
-  // DEF-011: startup/health diagnostics the worker and API legitimately log.
+  // Runtime startup metadata: environment name and the outbound-delivery
+  // kill-switch state are safe scalars that operators need in the startup log.
   'environment',
   'outboundDeliveryDisabled',
 ]);

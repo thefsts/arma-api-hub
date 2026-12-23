@@ -42,7 +42,7 @@ import {
 } from '@arma/compliance-core-client';
 import { ENVIRONMENTS, SUPPORTED_API_VERSIONS } from './constants.js';
 import type { Environment } from './constants.js';
-import { CORE_DENIAL_CODES, HUB_DENIAL_CODES } from './denial-map.js';
+import { normalizeHubErrorCode } from './denial-map.js';
 import type { HubResponse, HubTransport } from './transport.js';
 
 export interface HubEndpointContract {
@@ -201,12 +201,11 @@ function dispositionForStatus(status: number): DeliveryDisposition {
   return 'AMBIGUOUS';
 }
 
-const KNOWN_DENIAL_CODES = new Set<string>([...CORE_DENIAL_CODES, ...HUB_DENIAL_CODES]);
-
 /**
  * Best-effort extraction of a bounded error code from a Hub error body.
- * Only codes from the closed denial set are accepted; an unknown code in the
- * body is ignored and the caller falls back to the status-derived code, so
+ * A canonical denial code is accepted directly; a Hub-runtime / Chat 6
+ * admission code is normalised through the alias map. An unrecognised code in
+ * the body is ignored and the caller falls back to the status-derived code, so
  * untrusted upstream text never escapes as a failure code.
  */
 function extractErrorCode(text: string): string | null {
@@ -214,7 +213,9 @@ function extractErrorCode(text: string): string | null {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     for (const key of ['error', 'code', 'failureCode']) {
       const value = parsed[key];
-      if (typeof value === 'string' && KNOWN_DENIAL_CODES.has(value)) return value;
+      if (typeof value !== 'string') continue;
+      const normalized = normalizeHubErrorCode(value);
+      if (normalized !== null) return normalized;
     }
   } catch {
     // Non-JSON body: fall through to status-derived code.

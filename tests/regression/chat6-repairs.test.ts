@@ -10,7 +10,7 @@
 // the governed dispatch path's durable routing-gate replay protection.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildApp, createShutdownHandler } from '@arma/api';
+import { buildApp, createShutdownHandler, InMemoryReplayGuard } from '@arma/api';
 import { checkCredential, InMemoryCredentialStore } from '@arma/auth';
 import { loadConfig, isOutboundDeliveryEnabled } from '@arma/config';
 import { InMemoryIdempotencyRepository, InMemoryNonceRepository } from '@arma/database';
@@ -265,13 +265,14 @@ describe('DEF-005 retries release the reservation and never duplicate a job', ()
   });
 
   it('treats a greater attempt on the same identity as a retry transition, not a duplicate', async () => {
-    // Queues without a dedicated `reschedule` fall back to re-enqueueing the
-    // retried job while the old reservation is still in flight. That retry
-    // must replace the reservation instead of being dropped as a duplicate.
+    // Queues without a dedicated `reschedule` fall back to releasing the
+    // reservation and re-enqueueing the retried job. That retry must replace
+    // the reservation instead of being dropped as a duplicate.
     const inner = new InMemoryQueue();
     const queue = {
       enqueue: (job: Job) => inner.enqueue(job),
       reserve: (now: number) => inner.reserve(now),
+      releaseReservation: (jobId: string) => inner.releaseReservation(jobId),
       ack: (jobId: string) => inner.ack(jobId),
       deadLetter: (job: Job, reason: string) => inner.deadLetter(job, reason),
       hold: (job: Job, reason: string) => inner.hold(job, reason),
@@ -446,6 +447,20 @@ describe('DEF-008 the API rejects replayed nonces and mismatched signature key i
     expect(res.statusCode).toBe(401);
     expect(res.json().error).toBe('SIGNATURE_INVALID');
     await app.close();
+  });
+
+  it('bounds the in-process replay guard', () => {
+    let t = NOW;
+    const guard = new InMemoryReplayGuard({ windowMs: 1_000, maxEntries: 5, now: () => t });
+    for (let i = 0; i < 50; i += 1) {
+      expect(guard.consume('svc', `nonce-${i}`)).toBe(true);
+    }
+    expect(guard.size()).toBeLessThanOrEqual(5);
+    // Within the window, a retained nonce is still rejected.
+    expect(guard.consume('svc', 'nonce-49')).toBe(false);
+    // After the window elapses the entry is evicted and the nonce is fresh.
+    t += 2_000;
+    expect(guard.consume('svc', 'nonce-49')).toBe(true);
   });
 });
 
