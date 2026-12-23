@@ -1,7 +1,7 @@
 {
   "contractId": "FSTS-ARMA-API-HUB-CORE-INVOCATION",
   "contractVersion": "1.0.0",
-  "referenceDate": "2026-12-22",
+  "referenceDate": "2026-12-23",
   "recordStatus": "DERIVED_FROM_VENDORED_REGISTRY",
   "authority": "COMPLIANCE_CORE",
   "description": "Reconciled record of the APPROVED Hub -> Compliance Core invocation contract. Every field below is a projection of the vendored Core registry under contracts/compliance-core/core-handoff and the implemented adapter in packages/compliance-core-client/src/core-transport.ts. This file is NOT an authority: it invents no endpoint, no scope, no operation, no field and no new authority. Fields that still require receiving-side confirmation are listed under receivingSideBlockers.",
@@ -29,10 +29,10 @@
     }
   },
   "serviceAuthentication": {
-    "hubPrincipal": "CoreEndpointContract.serviceIdentityId — the Hub's own authenticated principal presented to Core.",
-    "originatingIdentity": "GovernedRequest.serviceIdentityId — the signed service identity of the product that originated the request.",
+    "hubPrincipal": "CoreEndpointContract.serviceIdentityId \u2014 the Hub's own authenticated principal presented to Core.",
+    "originatingIdentity": "GovernedRequest.serviceIdentityId \u2014 the signed service identity of the product that originated the request.",
     "distinction": "The Hub always authenticates to Core as endpoint.serviceIdentityId. The originating signed identity travels as audit/attribution metadata (CoreInvocationRequest.originatingServiceIdentityId).",
-    "approvedBinding": "CoreServiceTransportConfig.approvedOriginatingIdentities: [{ serviceIdentityId, tenantIds[] }] — trusted configuration, never caller assertions.",
+    "approvedBinding": "CoreServiceTransportConfig.approvedOriginatingIdentities: [{ serviceIdentityId, tenantIds[] }] \u2014 trusted configuration, never caller assertions.",
     "unapprovedIdentity": "AUTHENTICATION_FAILED (TERMINAL, before dispatch).",
     "unapprovedTenant": "TENANT_DENIED (TERMINAL, before dispatch).",
     "malformedBinding": "CORE_ORIGINATING_BINDING_INVALID (thrown at construction).",
@@ -48,7 +48,7 @@
     ]
   },
   "credentialResolution": {
-    "stored": "credentialReference — an opaque NAME only. Secret material is rejected at validation (CREDENTIAL_REFERENCE_PATTERN).",
+    "stored": "credentialReference \u2014 an opaque NAME only. Secret material is rejected at validation (CREDENTIAL_REFERENCE_PATTERN).",
     "resolution": "Out-of-band by the invoker owner (Core credentialReferences table + environment). The transport never resolves, stores, or logs the secret; it passes only the reference.",
     "passedToInvoker": "credentialReference",
     "expiredOrRevoked": "CREDENTIAL_EXPIRED / CREDENTIAL_REVOKED (Core-side, TERMINAL).",
@@ -81,7 +81,7 @@
       "project": "ARMA",
       "projectSlug": "arma-api-hub",
       "deployment": "merry-mockingbird-631",
-      "confirmedBy": "FSTS MASTER PM — P0 FINAL CONVERGENCE (2026-12-22)",
+      "confirmedBy": "FSTS MASTER PM \u2014 P0 FINAL CONVERGENCE (2026-12-22)",
       "status": "APPROVED",
       "productionDeployed": false,
       "note": "This is the ONLY approved development environment. No separate hosted sandbox, replacement database, deployment or paid infrastructure may be created or used. Local automated testing is permitted but is not live deployment evidence."
@@ -175,7 +175,7 @@
   "receivingSideBlockers": [
     {
       "id": "CORE-46-DEPLOYMENT",
-      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
+      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 \u2014 inaccessible from this lane)",
       "status": "BLOCKED",
       "detail": "Approved development environment is Convex ARMA / arma-api-hub / merry-mockingbird-631 (PM-confirmed 2026-12-22). The canonical Core development deployment dusty-kookabura-339 reports Never deployed. The Core PM must confirm which existing Core deployment is the sanctioned target and the sanctioned service-function invocation mechanism before live interoperability can be proven."
     },
@@ -198,10 +198,10 @@
       "detail": "Confirm the live Core receipt issuer, key id and overlapping rotation procedure (fixtures use synthetic material only)."
     }
   ],
-  "lastReviewed": "2026-12-22",
+  "lastReviewed": "2026-12-23",
   "reviewedAgainst": {
     "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
-    "convergenceCandidate": "356822c8b81d073ec01d30f400fddd20cea48dd9",
+    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
     "coreMain": "71221103e6005f6d6090ebec9efbcfd4cb9b1b3f",
     "corePinnedRegistry": "c7ac04b2d40624bef1742f819a9f7eee43e3d12c",
     "coreRebaseline": "2c8574d00cb235547fa5ae0b5b50e5ab6ac80c40"
@@ -220,5 +220,12 @@
       "CORE-46-RECEIPT-KEY \u2014 live Core receipt issuer, key id and overlapping rotation."
     ],
     "liveInteroperability": "NOT PROVEN. Transport remains fail-closed until the four receiving-side blockers are confirmed by the Compliance Core PM."
+  },
+  "postMergeReconciliation": {
+    "note": "Reconciled with convergence PR #10 head e9f5cc3f into merge commit 44e0f62 on 2026-12-23. The authoritative Core registry projection, the six service-function entrypoints, the receipt-trust vocabulary and the version axes are unchanged by the merge and are re-verified by tests/contract/cross-system-contract-validation.test.ts and tests/integration/registry-preservation.test.ts.",
+    "mergeCommit": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
+    "pr10Head": "e9f5cc3f9cc5544d0f8244d77996ee166c3ebd4c",
+    "noHttpEndpointInvented": true,
+    "liveInteroperability": "NOT PROVEN"
   }
 }
