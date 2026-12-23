@@ -3,7 +3,7 @@
 // probes a defect surface from the outside (public exports / HTTP boundary /
 // Convex mutations) and asserts fail-closed behaviour.
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildApp, createShutdownHandler, InMemoryReplayGuard } from '@arma/api';
 import { checkCredential, InMemoryCredentialStore } from '@arma/auth';
 import { loadConfig } from '@arma/config';
