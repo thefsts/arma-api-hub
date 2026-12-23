@@ -20,16 +20,6 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const boundaries = buildRuntimeBoundaries(config);
   const app = buildApp({ config, ...boundaries });
-  const shutdown = createShutdownHandler(app, (error: unknown) => {
-    console.error('api: shutdown error', error instanceof Error ? error.message : 'unknown');
-  });
-  process.on('SIGINT', () => {
-    void shutdown();
-  });
-  process.on('SIGTERM', () => {
-    void shutdown();
-  });
-  await app.listen({ port: config.API_HUB_API_PORT, host: '0.0.0.0' });
 
   // Graceful, idempotent shutdown: repeated signals close the server exactly
   // once and an in-flight request is allowed to finish.
@@ -39,6 +29,8 @@ async function main(): Promise<void> {
   });
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
+
+  await app.listen({ port: config.API_HUB_API_PORT, host: '0.0.0.0' });
 }
 main().catch((error: unknown) => {
   console.error('api: fatal startup error', error instanceof Error ? error.message : 'unknown');
