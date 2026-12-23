@@ -13,7 +13,8 @@ the tests detect the defects; with the repairs applied, all **27** tests pass on
 the convergence candidate. (The original 23-test suite was reconciled onto the
 convergence code, which uses durable queue/processor semantics; three tests were
 added — retry-transition de-duplication and the bounded replay guard — bringing
-the reconciled suite to 27.)
+the reconciled suite to 27.) DEF-012 and DEF-013 are covered by a separate
+three-test file, `tests/regression/chat6-dependency-hygiene.test.ts`.
 
 | ID | Severity | Component | Status |
 | --- | --- | --- | --- |
@@ -220,6 +221,39 @@ the reconciled suite to 27.)
   `outboundDeliveryDisabled`) to `SAFE_METADATA_KEYS`.
 - **Regression test:** `DEF-011 startup log metadata is not silently dropped`.
 - **Verification:** repaired passes; worker smoke test now logs both fields.
+
+## DEF-012 — Six declared workspace dependencies were never imported
+
+- **Severity:** Low (dead dependency edges; unnecessary install/typecheck weight).
+- **Component:** `apps/api/package.json`, `apps/console/package.json`,
+  `apps/worker/package.json`, `packages/auth/package.json`.
+- **Root cause:** dependency declarations drifted from the source. After
+  reconciling onto the convergence candidate, six `workspace:*` edges were not
+  imported anywhere in their package: `apps/api` → `@arma/policy`,
+  `@arma/database`; `apps/console` → `@arma/contracts`; `apps/worker` →
+  `@arma/events`, `@arma/policy`; `packages/auth` → `@arma/crypto`.
+- **Repair:** removed the six unused declarations and regenerated
+  `pnpm-lock.yaml`. No source import changed.
+- **Regression test:** `tests/regression/chat6-dependency-hygiene.test.ts`
+  `CHAT6-DEP-001` — every `@arma/*`/`@fsts/*` dependency must be imported by its
+  package.
+- **Verification:** test fails with the six edges present; passes after removal.
+
+## DEF-013 — Two operational docs referenced Convex modules that do not exist
+
+- **Severity:** Low (documentation drift; misleading incident/ops guidance).
+- **Component:** `docs/runbooks/OPERATIONS-INCIDENT-RESPONSE.md`,
+  `docs/operations/DEPENDENCY-RECONCILIATION.md`.
+- **Root cause:** the incident-response runbook cited `convex/rateLimits.ts`
+  (the rate-limit window table is actually `rateLimitWindows` in
+  `convex/schema.ts`, enforced by `convex/costControls.ts`); the dependency
+  reconciliation doc cited `convex/queue.ts`/`convex/worker.ts` (the actual
+  modules are `convex/jobQueue.ts` and `apps/worker/src/queue.ts` /
+  `processor.ts`).
+- **Repair:** corrected both references to the real modules.
+- **Regression test:** `tests/regression/chat6-dependency-hygiene.test.ts`
+  `CHAT6-DOC-001`.
+- **Verification:** test fails with the stale references; passes after the fix.
 
 ---
 

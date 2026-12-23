@@ -17,7 +17,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@arma/contracts": "workspace:*",
-    "@arma/crypto": "workspace:*"
+    "@arma/contracts": "workspace:*"
   }
 }
