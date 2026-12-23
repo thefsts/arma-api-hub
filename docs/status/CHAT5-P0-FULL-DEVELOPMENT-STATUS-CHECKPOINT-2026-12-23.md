@@ -21,6 +21,10 @@
 | Item | Value |
 | --- | --- |
 | Branch used | `phase8/chat5-hub-convergence` (existing; merged to `main` as PR #5) |
+| Path on branch | `docs/status/CHAT5-P0-FULL-DEVELOPMENT-STATUS-CHECKPOINT-2026-12-23.md` |
+| Checkpoint commit | `0879dcc8aa4956d8f0748e947f64a12ef246310b` (fast-forward `a486604..0879dcc`) |
+| Remote head after push | `0879dcc8aa4956d8f0748e947f64a12ef246310b` (verified with `git ls-remote`) |
+| Files changed by the checkpoint commit | 1 file, +641 lines (documentation only) |
 | New branch created | **No** |
 | New pull request created | **No** |
 | Merge performed | **No** |
