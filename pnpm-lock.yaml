@@ -32,6 +32,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: 4.1.12
         version: 4.1.12(vitest@4.1.12)
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       convex-test:
         specifier: 0.0.59
         version: 0.0.59(convex@1.52.0)
@@ -56,6 +59,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../../packages/compliance-core-client
       '@arma/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -88,6 +94,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../../packages/compliance-core-client
       '@arma/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -151,6 +160,30 @@ importers:
       '@arma/crypto':
         specifier: workspace:*
         version: link:../crypto
+
+  packages/governed-product-adapters:
+    dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../compliance-core-client
+      '@fsts/governed-product-client':
+        specifier: workspace:*
+        version: link:../governed-product-client
+
+  packages/governed-product-client:
+    dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../compliance-core-client
+
+  packages/governed-product-conformance:
+    dependencies:
+      '@arma/compliance-core-client':
+        specifier: workspace:*
+        version: link:../compliance-core-client
+      '@fsts/governed-product-client':
+        specifier: workspace:*
+        version: link:../governed-product-client
 
   packages/observability:
     dependencies:
