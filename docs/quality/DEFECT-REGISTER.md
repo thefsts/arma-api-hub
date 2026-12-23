@@ -255,6 +255,26 @@ three-test file, `tests/regression/chat6-dependency-hygiene.test.ts`.
   `CHAT6-DOC-001`.
 - **Verification:** test fails with the stale references; passes after the fix.
 
+## DEF-014 — Architecture docs cited Compliance Core modules as if they were local
+
+- **Severity:** Low (documentation ambiguity; a reader could mistake a sibling
+  repository's module for a missing API Hub module).
+- **Component:** `docs/architecture/COMPLIANCE-CORE-INTEGRATION.md`,
+  `docs/architecture/COMPLIANCE-CORE-FAILURE-MATRIX.md`,
+  `docs/design/phase9-cross-system-interop/CONTRACT-RECONCILIATION.md`,
+  `docs/architecture/PHASE9-CORE-REBASELINE.md`.
+- **Root cause:** these docs describe the Hub ↔ Compliance Core boundary and cite
+  `convex/lib/apiPipeline.ts`, `convex/apiService.ts`, and
+  `convex/onboardingControlPlane.ts`, which live in the sibling
+  `thefsts/FSTS-COMPLIANCE-CORE` repository, not in this API Hub repository. The
+  paths were not qualified as external.
+- **Repair:** annotated each reference as belonging to the **Compliance Core**
+  repository (and added a clarifying note to the Core re-baseline file table).
+- **Regression test:** `tests/regression/chat6-dependency-hygiene.test.ts`
+  `CHAT6-DOC-001` ("every reference to a Compliance Core-only module is
+  qualified as Compliance Core").
+- **Verification:** test passes after the annotations.
+
 ---
 
 ## Notes and boundaries

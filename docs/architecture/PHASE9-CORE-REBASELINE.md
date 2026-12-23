@@ -24,6 +24,8 @@ governance.
 
 ## 2. Core change surface `c7ac04b..2c8574d`
 
+> The `convex/*` and `docs/*` paths in this section are files in the **Compliance Core** repository (`thefsts/FSTS-COMPLIANCE-CORE`), not in this API Hub repository.
+
 ```
 .github/workflows/quality.yml                      |    1 +
 convex/lib/apiErrors.ts                            |   29 +

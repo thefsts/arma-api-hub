@@ -121,7 +121,7 @@ accepted for processing — never completed execution, never a verdict.
   `service.complianceServiceReadiness`,
   `service.registerComplianceServiceContracts`.
 - Single governed pipeline `runGovernedPipeline` (`convex/lib/apiPipeline.ts`,
-  wired in `convex/apiService.ts`).
+  wired in `convex/apiService.ts`) — both in the **Compliance Core** repository.
 - **26 operations**, **22 core scopes**, **11 governed actions**, **18 failure
   codes**, **42 `API_ERROR_CODES`** (the authoritative denial set).
 - Freshness `300000 ms`; future skew `30000 ms`; `UNSUPPORTED_VERSION` is HTTP

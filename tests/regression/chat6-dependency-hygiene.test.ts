@@ -76,4 +76,28 @@ describe('CHAT6-DOC-001 operational docs reference existing Convex modules', () 
     expect(doc).toContain('convex/jobQueue.ts');
     expect(doc).not.toContain('convex/queue.ts');
   });
+
+  // DEF-014: three architecture docs referenced Compliance Core modules
+  // (convex/apiService.ts, convex/lib/apiPipeline.ts, convex/onboardingControlPlane.ts)
+  // that do not exist in this repository. They belong to the sibling Compliance
+  // Core repo; each reference is now qualified as "Compliance Core" so a reader
+  // cannot mistake it for a missing API Hub module.
+  it('every reference to a Compliance Core-only module is qualified as Compliance Core', () => {
+    const externalModules = [
+      'convex/apiService.ts',
+      'convex/lib/apiPipeline.ts',
+      'convex/onboardingControlPlane.ts',
+    ];
+    const docs = [
+      'docs/architecture/COMPLIANCE-CORE-INTEGRATION.md',
+      'docs/architecture/COMPLIANCE-CORE-FAILURE-MATRIX.md',
+      'docs/design/phase9-cross-system-interop/CONTRACT-RECONCILIATION.md',
+      'docs/architecture/PHASE9-CORE-REBASELINE.md',
+    ];
+    for (const rel of docs) {
+      const text = readFileSync(join(ROOT, rel), 'utf8');
+      if (!externalModules.some((m) => text.includes(m))) continue;
+      expect(text).toContain('Compliance Core');
+    }
+  });
 });
