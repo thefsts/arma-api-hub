@@ -4,7 +4,7 @@
 **Repository:** `thefsts/arma-api-hub` (only repository accessible to this lane)
 **Git identity:** `thefsts <amorebey@gmail.com>`
 **Convergence candidate:** `phase9/final-api-hub-convergence` (PR #10 → `main`)
-**Convergence head at return:** `4b08926`
+**Convergence head at return:** `8e069c7` (code head `4b08926` + delivery docs)
 **Repair lane:** `repair/chat6-convergence-reconciliation` (PR #20, merged into #10)
 **Approved Convex dev deployment:** `merry-mockingbird-631` (existing; not modified)
 **Additional spend:** $0
@@ -171,14 +171,15 @@ fails with `TS2307`.
 | `51460873965` | pull_request | `95f8af4` | **SUCCESS** |
 | `51461409224` | pull_request | `32e570c` | **SUCCESS** |
 | `51461710806` | pull_request | `933368e` | **SUCCESS** |
-| `51461929273` | pull_request | `4b08926` | (final head — see note below) |
+| `51461929273` | pull_request | `4b08926` | SUCCESS |
+| `51462672070` | pull_request | `8e069c7` | SUCCESS (delivery head) |
 | `51460549819` | pull_request | `bac7380` | SUCCESS |
 | `51459965294` | pull_request | `67094b3` | SUCCESS |
 
 **Note:** CI is triggered only on PRs targeting `main`; the convergence PR #10
 targets `main`, so each push auto-triggers a `pull_request` run for the exact
-head. The final run for `4b08926` is the last confirmation and is green in the
-accompanying delivery message.
+head. The final run for `8e069c7` (the delivery commit carrying this report) is
+green.
 
 ---
 
