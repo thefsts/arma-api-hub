@@ -1,0 +1,11 @@
+rank,opportunity,provider_or_area,evidence_file,systems,effort_hours_low,effort_hours_high,risk,lane,pilot_qualivanta_testable,dollar_savings
+1,Seed apiVendors + vendorPriceVersions from owner billing data,cost tables,"convex/costVendors.ts:119,164",ARMA_API_Hub,8,16,Low,API Hub,Pilot A,UNKNOWN
+2,Route TAYA OpenAI calls through AI Hub gateway,OpenAI,TAYA/convex/ai.ts:54; fsts-ai-hub/services/model-gateway/src/index.ts:15,TAYA;FSTS_AI_Hub,16,24,Medium,AI Hub + TAYA,no,UNKNOWN
+3,Consolidate Resend to one governed connector,Resend,TAYA/convex/email.ts:76; young-elevated-sports/lib/email.ts; arma-api-hub convex/http.ts (PR#10),TAYA;Safe_Sports_Network;ARMA_API_Hub,24,40,Low,API Hub,Pilot B,UNKNOWN
+4,Replace 30-min CRM inbound polling,OPERON CRM API,TAYA/convex/crons.ts crm-inbound-sync,TAYA,8,16,Low,TAYA,Pilot C,UNKNOWN
+5,Consolidate 3 reviews providers into one connector,Google Maps;Facebook;Yelp,"TAYA/convex/reviews.ts:757,797,833",TAYA,16,24,Low,API Hub,no,UNKNOWN
+6,Remove unused @stripe/stripe-js dependency or approve Stripe,Stripe,operon-marketing/package.json (no call site),OPERON_CRM,1,2,Low,operon-marketing,Pilot E,UNKNOWN
+7,Decommission dead corsair-tactical GCS bucket,Google Cloud Storage,TAYA/convex/migrations/repairCorsairImages.ts,TAYA,2,4,Low,TAYA,Pilot D,UNKNOWN
+8,Resolve GA4 vs PostHog overlap,GA4;PostHog,"operon-marketing/src/lib/analytics.ts:38,42",OPERON_CRM,2,4,Low,operon-marketing,no,UNKNOWN
+9,Confirm Bundle 2 regulatory keys + free-tier status,Open States;NVD;DATA.GOV,zero matches in accessible repos,FSTS_Compliance_Core,4,8,Low,Compliance Core,no,UNKNOWN
+10,Per-tenant cost attribution for shared connectors,cost attribution,apiCostEvents schema; packages/contracts/src/regivanta.ts,ARMA_API_Hub;REGIVANTA,24,40,Medium,API Hub + REGIVANTA,no,UNKNOWN

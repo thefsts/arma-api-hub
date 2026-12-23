@@ -20,8 +20,7 @@
   "dependencies": {
     "@arma/config": "workspace:*",
     "@arma/contracts": "workspace:*",
-    "@arma/events": "workspace:*",
-    "@arma/observability": "workspace:*",
-    "@arma/policy": "workspace:*"
+    "@arma/compliance-core-client": "workspace:*",
+    "@arma/observability": "workspace:*"
   }
 }

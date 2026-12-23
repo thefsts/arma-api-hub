@@ -1,0 +1,6 @@
+source,status,auth_method,credential_reference_name,rate_limit_quota,licensing_commercial_use,lawful_collection_method,owner,verified_in_accessible_repo
+Open States API v3,APPROVED (per directive),API key,OPENSTATES_API_KEY,Keyed tier; per-request limits (documented by Open States),Open data; attribution + terms,"REST GET, keyed, cache-friendly",FSTS Compliance Core,NO (zero matches in 8 repos)
+NVD (NIST),APPROVED (per directive),API key raises limit,NVD_API_KEY,~5 req/30s without key; higher with key,NIST public data; attribution,"REST GET, keyed, batch by CVE",FSTS Compliance Core,NO (zero matches in 8 repos)
+DATA.GOV,APPROVED (per directive),API key,DATA_GOV_API_KEY,Keyed; per-endpoint limits,US Gov open data; attribution,"REST GET, keyed",FSTS Compliance Core,NO (zero matches in 8 repos)
+LegiScan,DISABLED pending approval,API key,n/a (disabled),Paid tiers,Commercial licence required for commercial use,n/a (disabled),FSTS Compliance Core,NO
+EUR-Lex,DISABLED pending approval,None/API,n/a (disabled),Fair-use; bulk download,EU reuse terms,n/a (disabled),FSTS Compliance Core,NO
