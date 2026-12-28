@@ -74,4 +74,9 @@ describe('CHAT6-SOURCEMAP — production build is map-free, debug build is opt-i
     const ignore = readFileSync(join(ROOT, '.gitignore'), 'utf8');
     expect(ignore.split('\n')).toContain('dist-debug/');
   });
+
+  it('eslint ignores the debug build output', () => {
+    const eslintConfig = readFileSync(join(ROOT, 'eslint.config.js'), 'utf8');
+    expect(eslintConfig).toContain('**/dist-debug/**');
+  });
 });
