@@ -21,6 +21,7 @@ import {
 } from './lib/authz';
 import { deliveryAttemptDoc, webhookDeliveryDoc, webhookEndpointDoc } from './lib/returns';
 import { fail } from './lib/errors';
+import { emitOperationalEvent } from './lib/operationalEmit';
 import { newId } from './lib/ids';
 import type { QueryCtx, MutationCtx } from './_generated/server';
 
@@ -225,6 +226,13 @@ export const recordAttempt = internalMutation({
       ...(args.lastError !== undefined ? { lastError: args.lastError } : {}),
       updatedAt: now,
     });
+    if (args.status === 'FAILED') {
+      await emitOperationalEvent(ctx, {
+        eventKind: 'DELIVERY_FAILURE',
+        dedupeKey: `webhook:${args.deliveryId}:${attempt}`,
+        subjectRef: args.deliveryId,
+      });
+    }
     return attempt;
   },
 });
@@ -244,6 +252,11 @@ export const deadLetter = internalMutation({
       status: 'DEAD_LETTERED',
       ...(args.lastError !== undefined ? { lastError: args.lastError } : {}),
       updatedAt: Date.now(),
+    });
+    await emitOperationalEvent(ctx, {
+      eventKind: 'DEAD_LETTER',
+      dedupeKey: `webhook:${delivery.deliveryId}`,
+      subjectRef: delivery.deliveryId,
     });
     return delivery.deliveryId;
   },

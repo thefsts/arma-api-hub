@@ -21,6 +21,7 @@ import {
   requireServiceScope,
 } from './lib/authz';
 import { connectorHealthDoc, connectorIncidentDoc } from './lib/returns';
+import { emitOperationalIncidentExport } from './lib/operationalEmit';
 import { fail } from './lib/errors';
 import { newId } from './lib/ids';
 
@@ -122,13 +123,25 @@ export const openIncident = internalMutation({
   returns: v.string(),
   handler: async (ctx, args) => {
     const incidentId = newId('inc');
+    const openedAt = Date.now();
     await ctx.db.insert('connectorIncidents', {
       incidentId,
       connectorId: args.connectorId,
       severity: args.severity,
       status: 'OPEN',
       summary: args.summary,
-      openedAt: Date.now(),
+      openedAt,
+    });
+    // Phase 1A: report the observed incident to REGIVANTA. REGIVANTA owns the
+    // incident lifecycle; this is a Hub-side signal only.
+    await emitOperationalIncidentExport(ctx, {
+      environment: process.env.ARMA_ENVIRONMENT,
+      dedupeKey: `incident:${incidentId}:OPEN`,
+      incidentRef: incidentId,
+      status: 'OPEN',
+      severity: args.severity,
+      summary: args.summary.trim().length > 0 ? args.summary.trim() : 'INCIDENT_REPORTED',
+      openedAt,
     });
     return incidentId;
   },
@@ -145,9 +158,20 @@ export const setIncidentStatus = internalMutation({
     if (!record) {
       fail('NOT_FOUND', 'Incident not found.', { incidentId: args.incidentId });
     }
+    const resolvedAt = args.status === 'RESOLVED' ? Date.now() : undefined;
     await ctx.db.patch(record._id, {
       status: args.status,
-      ...(args.status === 'RESOLVED' ? { closedAt: Date.now() } : {}),
+      ...(resolvedAt !== undefined ? { closedAt: resolvedAt } : {}),
+    });
+    await emitOperationalIncidentExport(ctx, {
+      environment: process.env.ARMA_ENVIRONMENT,
+      dedupeKey: `incident:${record.incidentId}:${args.status}`,
+      incidentRef: record.incidentId,
+      status: args.status,
+      severity: record.severity,
+      summary: record.summary.trim().length > 0 ? record.summary.trim() : 'INCIDENT_REPORTED',
+      openedAt: record.openedAt,
+      ...(resolvedAt !== undefined ? { resolvedAt } : {}),
     });
     return record.incidentId;
   },

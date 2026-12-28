@@ -473,3 +473,125 @@ describe('audit coverage', () => {
     expect(actions).toContain('cost.vendorShutdown.activate');
   });
 });
+
+describe('ambiguous vendor delivery reconciliation', () => {
+  it('opens exactly one reconciliation per cost event and is idempotent', async () => {
+    const t = setup();
+    const first = await t.mutation(internal.costEvents.recordAmbiguousDelivery, {
+      costEventId: 'cev_ambig_0001',
+      vendorId: 'vendor_x',
+      connectorId: 'con_x',
+      requestId: 'req_ambig_0001',
+      correlationId: 'corr-ambig-0001',
+      causationId: 'caus-ambig-0001',
+      idempotencyKey: 'idem-ambig-0001',
+      ambiguousReason: 'TIMEOUT_AFTER_SEND',
+    });
+    expect(first.status).toBe('OPENED');
+
+    const second = await t.mutation(internal.costEvents.recordAmbiguousDelivery, {
+      costEventId: 'cev_ambig_0001',
+      vendorId: 'vendor_x',
+      connectorId: 'con_x',
+      requestId: 'req_ambig_0001',
+      correlationId: 'corr-ambig-0001',
+      idempotencyKey: 'idem-ambig-0001',
+      ambiguousReason: 'TIMEOUT_AFTER_SEND',
+    });
+    expect(second.status).toBe('EXISTING');
+    expect(second.reconciliationId).toBe(first.reconciliationId);
+
+    const count = await t.run(
+      async (ctx) => (await ctx.db.query('costReconciliations').take(10)).length,
+    );
+    expect(count).toBe(1);
+  });
+
+  it('resolves an OPEN reconciliation once; same outcome is idempotent, different conflicts', async () => {
+    const t = setup();
+    const opened = await t.mutation(internal.costEvents.recordAmbiguousDelivery, {
+      costEventId: 'cev_ambig_0002',
+      vendorId: 'vendor_x',
+      connectorId: 'con_x',
+      requestId: 'req_ambig_0002',
+      correlationId: 'corr-ambig-0002',
+      idempotencyKey: 'idem-ambig-0002',
+      ambiguousReason: 'CONNECTION_RESET',
+    });
+    const resolved = await t.mutation(internal.costEvents.resolveAmbiguousDelivery, {
+      reconciliationId: opened.reconciliationId,
+      resolution: 'CONFIRMED_CHARGED',
+      resolvedBy: 'operator_1',
+    });
+    expect(resolved.status).toBe('RESOLVED');
+
+    // Same outcome replays idempotently.
+    const replay = await t.mutation(internal.costEvents.resolveAmbiguousDelivery, {
+      reconciliationId: opened.reconciliationId,
+      resolution: 'CONFIRMED_CHARGED',
+      resolvedBy: 'operator_1',
+    });
+    expect(replay.resolution).toBe('CONFIRMED_CHARGED');
+
+    // A different outcome is a conflict.
+    await expect(
+      t.mutation(internal.costEvents.resolveAmbiguousDelivery, {
+        reconciliationId: opened.reconciliationId,
+        resolution: 'CONFIRMED_NOT_CHARGED',
+        resolvedBy: 'operator_2',
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('lists reconciliations by status with bounded results', async () => {
+    const t = setup();
+    const admin = await withGlobalAdmin(t);
+    for (let i = 0; i < 3; i += 1) {
+      await t.mutation(internal.costEvents.recordAmbiguousDelivery, {
+        costEventId: `cev_ambig_list_${i}`,
+        vendorId: 'vendor_x',
+        connectorId: 'con_x',
+        requestId: `req_ambig_list_${i}`,
+        correlationId: `corr-ambig-list-${i}`,
+        idempotencyKey: `idem-ambig-list-${i}`,
+        ambiguousReason: 'TIMEOUT_AFTER_SEND',
+      });
+    }
+    const open = await admin.query(internal.costEvents.listReconciliationsByStatus, {
+      status: 'OPEN',
+      limit: 2,
+    });
+    expect(open.length).toBe(2);
+  });
+});
+
+describe('cost export receipts are idempotent', () => {
+  const receipt = {
+    target: 'REGIVANTA' as const,
+    billingPeriod: '2024-01',
+    recordCount: 2,
+    totalMinor: 50,
+    currency: 'USD',
+    contractVersion: '1.0.0',
+    schemaVersion: '1.0.0',
+    correlationId: 'corr-export-0001',
+    actor: 'operator_1',
+  };
+
+  it('returns the same receipt for a repeated idempotency key', async () => {
+    const t = setup();
+    const first = await t.mutation(internal.costOptimization.recordExportReceipt, {
+      ...receipt,
+      idempotencyKey: 'idem-export-0001',
+    });
+    const second = await t.mutation(internal.costOptimization.recordExportReceipt, {
+      ...receipt,
+      idempotencyKey: 'idem-export-0001',
+    });
+    expect(second).toBe(first);
+    const count = await t.run(
+      async (ctx) => (await ctx.db.query('costExportReceipts').take(10)).length,
+    );
+    expect(count).toBe(1);
+  });
+});

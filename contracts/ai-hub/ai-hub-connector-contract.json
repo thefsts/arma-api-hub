@@ -1,0 +1,360 @@
+{
+  "contractId": "FSTS-ARMA-API-HUB-AI-HUB-CONNECTOR",
+  "contractVersion": "1.0.0",
+  "referenceDate": "2026-12-23",
+  "recordStatus": "DERIVED_FROM_EXISTING_HUB_CONTRACTS_AND_VERIFIED_AI_HUB_MAIN",
+  "authority": "ARMA_API_HUB",
+  "counterpartIssue": "thefsts/fsts-ai-hub#10",
+  "description": "Reconciled record of the API Hub side of the API Hub <-> FSTS AI Hub connector contract. Every Hub-side field is a projection of contracts and code that already exist in arma-api-hub (packages/contracts/src/envelopes.ts, packages/contracts/src/cost.ts, packages/compliance-core-client/src/core-transport.ts, contracts/cost/apiHub.aiExecutionCostReference.example.json). This file invents no endpoint, no path, no scope, no issuer, no key and no authority. AI-Hub-side facts were verified by reading thefsts/fsts-ai-hub main ecec63b3116ef7ee839d81adb2150fc9cdf4b953 via the GitHub API on 2026-12-23 (connectors/api-hub/src/index.ts, packages/contracts/src/connectors.ts); every remaining AI-Hub-side value that is not observable in that repository is a REQUIREMENT under receivingSideBlockers, not a claim.",
+  "sourceContracts": [
+    "packages/contracts/src/envelopes.ts (serviceRequestEnvelopeSchema, signedReceiptSchema)",
+    "packages/contracts/src/cost.ts (aiExecutionCostReferenceSchema)",
+    "packages/compliance-core-client/src/core-transport.ts (verifySignedReceipt, ReceiptVerificationConfig, RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION)",
+    "contracts/cost/apiHub.aiExecutionCostReference.example.json",
+    "contracts/receipts/signed-receipt.example.json",
+    "thefsts/fsts-ai-hub@ecec63b3 connectors/api-hub/src/index.ts (ApiHubConnector \u2014 verified)",
+    "thefsts/fsts-ai-hub@ecec63b3 packages/contracts/src/connectors.ts (ApiHubOperationRequestSchema / ApiHubOperationResponseSchema \u2014 verified)"
+  ],
+  "canonicalConnectorRequest": {
+    "envelopeSchema": "serviceRequestEnvelopeSchema",
+    "envelopeSource": "packages/contracts/src/envelopes.ts",
+    "note": "The canonical connector request is the EXISTING signed governed service-request envelope. No bespoke AI Hub protocol, no second envelope shape and no competing connector is introduced. Unknown fields are rejected (z.strictObject).",
+    "requiredFields": [
+      "schemaVersion",
+      "requestId",
+      "serviceId",
+      "keyId",
+      "timestamp",
+      "nonce",
+      "bodyHash",
+      "signature",
+      "correlation",
+      "routing",
+      "classification",
+      "operation"
+    ],
+    "optionalFields": ["idempotency", "tenant"],
+    "signature": {
+      "algorithm": "HMAC-SHA256",
+      "signedMaterial": "canonicalized envelope body excluding signature",
+      "keyIdIsReferenceOnly": true,
+      "secretMaterialInEnvelope": false
+    },
+    "bodyBinding": {
+      "bodyHash": "SHA-256 of the exact raw request body bytes",
+      "idempotency": "idempotency.key + idempotency.requestHash bound on mutating operations"
+    },
+    "routing": {
+      "source": "Hub service identity (declared in the Hub's own registration; never invented here)",
+      "destination": "AI Hub service identity (must be supplied by the AI Hub owner; never invented here)",
+      "httpPath": null,
+      "httpPathRule": "No HTTP path is declared by this contract. A concrete path/base URL/environment must be owner-confirmed in fsts-ai-hub#10 before the Hub will call it. No default path is assumed."
+    },
+    "operationNames": {
+      "declared": [],
+      "rule": "The Hub declares no AI Hub operation name. Operation names must be supplied by the AI Hub owner. The Hub fails closed on any unconfirmed operation."
+    }
+  },
+  "signedReceiptTrust": {
+    "receiptSchema": "signedReceiptSchema",
+    "verifier": "verifySignedReceipt (packages/compliance-core-client/src/core-transport.ts)",
+    "requiredFields": [
+      "schemaVersion",
+      "receiptId",
+      "subjectId",
+      "subjectType",
+      "status",
+      "accepted",
+      "receivedBodyHash",
+      "receiptHash",
+      "acceptedAt",
+      "issuer",
+      "signature",
+      "correlation"
+    ],
+    "optionalFields": ["reasonCode"],
+    "subjectTypeRequired": "SERVICE_REQUEST",
+    "subjectIdBinding": "receipt.subjectId must equal the requestId the Hub sent",
+    "correlationBinding": "receipt.correlation.correlationId must equal the Hub's correlationId",
+    "bodyHashBinding": "receipt.receivedBodyHash must equal SHA-256 of the exact body bytes the AI Hub received",
+    "hashAndSignature": {
+      "receiptHash": "SHA-256 of the canonical receipt body (all fields except receiptHash and signature)",
+      "signature": "HMAC-SHA256 over receiptHash using the shared verification secret"
+    },
+    "verificationOrder": [
+      "receipt well-formedness (strict schema)",
+      "issuer trust",
+      "key trust (expectedKeyId pinning)",
+      "request-id binding",
+      "correlation binding",
+      "body-hash binding",
+      "receipt hash",
+      "signature",
+      "status consistency",
+      "freshness"
+    ],
+    "failureReasons": [
+      "RECEIPT_MALFORMED",
+      "RECEIPT_SCHEMA_VERSION_UNSUPPORTED",
+      "RECEIPT_ISSUER_UNTRUSTED",
+      "RECEIPT_KEY_UNTRUSTED",
+      "RECEIPT_REQUEST_BINDING_MISMATCH",
+      "RECEIPT_CORRELATION_MISMATCH",
+      "RECEIPT_BODY_HASH_MISMATCH",
+      "RECEIPT_HASH_MISMATCH",
+      "RECEIPT_SIGNATURE_INVALID",
+      "RECEIPT_STATUS_INCONSISTENT",
+      "RECEIPT_STALE"
+    ],
+    "freshness": {
+      "maxAgeMs": 300000,
+      "futureSkewMs": 30000
+    },
+    "trustedIssuer": {
+      "value": null,
+      "status": "UNCONFIRMED",
+      "rule": "The AI Hub issuer id must be supplied by the AI Hub owner. The Hub will not accept an untrusted issuer (RECEIPT_ISSUER_UNTRUSTED)."
+    },
+    "trustedKey": {
+      "value": null,
+      "status": "UNCONFIRMED",
+      "rule": "The AI Hub receipt key id and rotation procedure must be supplied by the AI Hub owner. Rotation must overlap so an in-flight receipt is never orphaned. The Hub will not accept an untrusted key (RECEIPT_KEY_UNTRUSTED)."
+    },
+    "secretResolution": "Out-of-band only. Never committed, never logged, never carried in an envelope."
+  },
+  "acceptedVersusCompleted": {
+    "invariant": "RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION",
+    "acceptedStatuses": ["ACCEPTED", "DUPLICATE"],
+    "acceptedMeans": "The AI Hub accepted the delivery for processing and bound it to the request. It does NOT mean the work completed, executed successfully, or produced a compliance verdict.",
+    "duplicateMeans": "Idempotent replay: the AI Hub already accepted this idempotency key. accepted=true, no second side effect. The Hub treats DUPLICATE as accepted, never as a new execution.",
+    "rejectedStatuses": ["REJECTED", "DEAD_LETTERED"],
+    "rejectedMeans": "Terminal failure. accepted=false. A reasonCode is expected. The Hub does not retry a terminal rejection.",
+    "statusConsistencyRule": "ACCEPTED and DUPLICATE require accepted=true; REJECTED and DEAD_LETTERED require accepted=false. Any other combination is RECEIPT_STATUS_INCONSISTENT.",
+    "completionIsSeparate": "Completion / execution outcome is a distinct signal owned by the AI Hub (execution result / cost event). It is never inferred from a receipt. The Hub never reports ACCEPTED as COMPLETED.",
+    "honestyInvariants": [
+      "ACCEPTED != COMPLETED",
+      "RECEIVED != APPLIED",
+      "APPROVED != ACTIVE",
+      "PASS != COMPLIANT",
+      "IMPLEMENTED != CERTIFIED"
+    ]
+  },
+  "costEventReferences": {
+    "schema": "aiExecutionCostReferenceSchema",
+    "schemaSource": "packages/contracts/src/cost.ts",
+    "exampleFixture": "contracts/cost/apiHub.aiExecutionCostReference.example.json",
+    "direction": "FSTS_AI_HUB -> ARMA_API_HUB (reference); ARMA_API_HUB owns the authoritative external API / connector charge",
+    "requiredFields": [
+      "referenceId",
+      "apiHubCostEventId",
+      "aiExecutionId",
+      "agentId",
+      "workflowId",
+      "toolInvocationId",
+      "correlationId",
+      "causationId",
+      "idempotencyKey",
+      "sourceHub",
+      "schemaVersion",
+      "referencedAt"
+    ],
+    "sourceHubValue": "FSTS_AI_HUB",
+    "monetaryAmount": false,
+    "rule": "The AI Hub references an API Hub cost event by apiHubCostEventId. It carries NO monetary amount, never re-prices, and never emits a second authoritative vendor charge for the same call.",
+    "ownershipBoundary": {
+      "apiHubOwns": ["external API costs", "connector spend", "webhook cost", "vendor charges"],
+      "aiHubOwns": ["AI execution costs", "model/token accounting", "agent/workflow attribution"],
+      "regivantaOwns": ["allocation", "margin", "profitability", "company-wide budgets"]
+    },
+    "correlationAndIdempotency": {
+      "correlationField": "correlationId",
+      "causationField": "causationId",
+      "idempotencyField": "idempotencyKey",
+      "rule": "A cost reference is correlated to the originating governed call by correlationId and causationId and is deduplicated on idempotencyKey. A repeated reference with the same idempotencyKey resolves to the same apiHubCostEventId and never creates a second authoritative charge.",
+      "authoritativeOwner": "ARMA_API_HUB owns the authoritative cost event (apiHubCostEventId); the AI Hub reference is non-monetary and non-authoritative."
+    }
+  },
+  "versionCompatibility": {
+    "contractVersion": "1.0.0",
+    "schemaVersion": "1.0.0",
+    "supportedApiVersions": ["1.0.0"],
+    "unsupportedVersionCode": "UNSUPPORTED_VERSION",
+    "rule": "An AI Hub request or receipt with an unsupported schemaVersion/apiVersion is rejected fail-closed. No silent downgrade."
+  },
+  "whatThisLaneDidNotDo": [
+    "Did not create a competing AI Hub connector.",
+    "Did not invent an AI Hub endpoint, path, scope, operation name, issuer, key or rotation procedure.",
+    "Did not duplicate AI model/provider routing or AI cost authority.",
+    "Did not activate any product, deploy, or spend."
+  ],
+  "receivingSideBlockers": [
+    {
+      "id": "AIHUB-10-CONNECTOR-CONTRACT",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Verified against thefsts/fsts-ai-hub main ecec63b3 (2026-12-23): /v1/service-requests is absent (0 hits); the AI Hub's connectors/api-hub/src/index.ts calls POST /v1/operations with a Bearer short-lived service token and ApiHubOperationRequestSchema (contractVersion, operationId, tenantId, organizationId, environmentId, connectedSystemId, credentialRef, parameters, dataClassification, correlationId, idempotencyKey, timeoutMs, requestedAt) and expects ApiHubOperationResponseSchema (outcome success|error|timeout|rate_limited, statusCode, payload, errorCode, retryable, completedAt). That is a client-side connector path, not a Hub-hosted governed invocation endpoint, and its schema is incompatible with the Hub's governed ingress POST /v1/dispatch ({ envelope, body } -> 202 + signed receipt). Formal agreement that /v1/dispatch is the authoritative governed ingress, and reconciliation of the existing /v1/operations connector to it, is requested from the AI Hub PM and NOT yet confirmed."
+    },
+    {
+      "id": "AIHUB-10-ISSUER-KEY-ROTATION",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "AI Hub signed-receipt issuer id, key id and rotation procedure are unknown. The Hub fails closed on an untrusted issuer or key."
+    },
+    {
+      "id": "AIHUB-10-SERVICE-IDENTITY",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "The AI Hub service identity (routing.destination) and its envelope-verification method for the Hub's service identity are unconfirmed."
+    },
+    {
+      "id": "AIHUB-10-OPERATION-NAMES",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "AI Hub operation names for governed delivery are unconfirmed; the Hub declares none."
+    }
+  ],
+  "contractDiscrepancy": {
+    "id": "AIHUB-10-OPERATIONS-VS-SERVICE-REQUESTS",
+    "status": "EVIDENCE_RESOLVED_PENDING_OWNER_CONFIRMATION",
+    "owner": "FSTS AI Hub owner / AI Hub PM (thefsts/fsts-ai-hub#10 \u2014 inaccessible from this lane)",
+    "raisedBy": "FSTS MASTER PM \u2014 P0 FINAL CONVERGENCE, Chat 2 (2026-12-22)",
+    "description": "Three surfaces are now in play for AI Hub <-> API Hub delivery and they must be reconciled by the owning AI Hub PM: (1) POST /v1/dispatch is the API Hub's documented governed ingress (the Hub-side endpoint a product or peer calls); (2) POST /v1/operations is the AI Hub's EXISTING connector path, which calls with credential references and a short-lived service token; (3) /v1/service-requests is an older proposed delivery path. It is not confirmed which surface the AI Hub will call to deliver a governed request to the Hub, nor whether the AI Hub's existing /v1/operations connector should be re-pointed at the Hub's /v1/dispatch ingress.",
+    "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+    "aiHubFinding": "Verified by reading thefsts/fsts-ai-hub main ecec63b3 on 2026-12-23. (1) /v1/service-requests does NOT exist in the AI Hub repository: a GitHub code search for 'service-requests' in thefsts/fsts-ai-hub returned total_count 0. That candidate surface is VERIFIED_ABSENT. (2) /v1/operations exists ONLY as an AI-Hub-side CLIENT connector path: connectors/api-hub/src/index.ts (class ApiHubConnector) calls transport.post('/v1/operations', request, { authorization: 'Bearer <short-lived service token>', 'x-correlation-id': ... }) with ApiHubOperationRequestSchema and validates the reply with ApiHubOperationResponseSchema. It is NOT a Hub-hosted governed invocation endpoint and its schema is incompatible with the Hub's governed ingress. (3) The Hub has no governed /v1/operations invocation route; the Hub's /v1/operations/* routes are authenticated monitoring routes only.",
+    "hubGovernedIngress": {
+      "path": "/v1/dispatch",
+      "method": "POST",
+      "host": "ARMA API HUB (apps/api/src/app.ts)",
+      "requestShape": "{ envelope: GovernedRequest, body: string }",
+      "successStatus": 202,
+      "successBody": "strict SignedReceipt (subjectType SERVICE_REQUEST; status ACCEPTED or DUPLICATE; accepted true)",
+      "successHeaders": ["x-arma-trace-id", "x-arma-job-id", "x-arma-receipt-status"],
+      "authentication": "Signed governed envelope: HMAC-SHA256 over canonical envelope; credential resolved by serviceIdentityId (never a caller-supplied key id); environment binding; clock-skew bound; durable idempotency on requestId.",
+      "authorization": "deriveHubScope(action) must resolve to exactly one least-privilege Hub scope; otherwise 400 UNKNOWN_OPERATION.",
+      "failClosed": "503 INGRESS_NOT_CONFIGURED / 503 RECEIPT_SIGNING_NOT_CONFIGURED / 503 DEPENDENCY_UNAVAILABLE when the Hub has no enqueue or receipt signer; the Hub never accepts unacknowledgeable work.",
+      "documentedBy": "AI Hub issue #10 comment 7969683792 (per PM closeout 2026-12-22T23:05:06Z) documents the actual /v1/dispatch signed ingress; authority and client alignment still require formal confirmation from the AI Hub PM.",
+      "confirmed": false
+    },
+    "hubOperationsMonitoringRoutes": {
+      "paths": [
+        "POST /v1/operations/events",
+        "GET /v1/operations/events",
+        "GET /v1/operations/readiness",
+        "GET /v1/operations/metrics"
+      ],
+      "kind": "AUTHENTICATED MONITORING / OPERATIONS SURFACE (operator token)",
+      "isGovernedInvocationEndpoint": false,
+      "note": "These /v1/operations/* routes on the Hub are monitoring and readiness routes. They are NOT a governed invocation endpoint and must NOT be conflated with the AI Hub's POST /v1/operations connector path or with the Hub's POST /v1/dispatch governed ingress."
+    },
+    "candidateSurfaces": [
+      {
+        "path": "/v1/dispatch",
+        "side": "ARMA_API_HUB (server)",
+        "role": "Hub governed ingress \u2014 the documented endpoint the Hub exposes for signed governed requests",
+        "verification": "VERIFIED_PRESENT_IN_HUB_CODE (apps/api/src/app.ts)",
+        "confirmed": false
+      },
+      {
+        "path": "/v1/operations",
+        "side": "FSTS_AI_HUB (client connector)",
+        "role": "AI Hub existing connector call (credential references + short-lived Bearer service token)",
+        "verification": "VERIFIED_AI_HUB_CLIENT_CONNECTOR (connectors/api-hub/src/index.ts, main ecec63b3)",
+        "confirmed": false
+      },
+      {
+        "path": "/v1/service-requests",
+        "side": "proposed",
+        "role": "older proposed governed service-request delivery path",
+        "verification": "VERIFIED_ABSENT (0 code-search hits in thefsts/fsts-ai-hub main ecec63b3)",
+        "confirmed": false
+      }
+    ],
+    "formalAgreementRequest": {
+      "to": "FSTS AI Hub PM (thefsts/fsts-ai-hub#10)",
+      "ask": "Confirm in writing that POST /v1/dispatch (request { envelope, body }; 202 + signed receipt) is the authoritative governed ingress for AI Hub -> API Hub delivery, and reconcile the AI Hub's existing POST /v1/operations connector to it (or state the exact contract of /v1/operations if the AI Hub intends to keep its own connector and have the Hub call it).",
+      "itemsToConfirm": [
+        "Authoritative surface and direction (who calls whom): confirm POST /v1/dispatch ({ envelope, body } -> 202 + signed receipt) is the governed ingress for AI Hub -> API Hub delivery.",
+        "Reconcile the AI Hub's existing POST /v1/operations connector (Bearer short-lived token, ApiHubOperationRequestSchema) to the Hub's signed governed envelope, or state the exact contract of /v1/operations if the AI Hub intends to keep it and have the Hub call it.",
+        "Base URL, environment and apiVersion for each side.",
+        "Service identities and the credential-reference / short-lived-token mechanism vs the signed governed envelope.",
+        "Signed-receipt issuer, key id and overlapping rotation.",
+        "Operation names for governed delivery (the Hub declares none).",
+        "Cost-event reference correlation (correlationId / causationId / idempotencyKey)."
+      ],
+      "status": "REQUESTED_NOT_YET_CONFIRMED"
+    },
+    "resolutionRule": "The owning AI Hub PM must confirm the authoritative surface, direction, base URL, environment, apiVersion, request/response shape, service identity and operation names in fsts-ai-hub#10. This lane does not choose between the surfaces and does not invent a third protocol or a parallel connector. Verified evidence narrows the question: /v1/service-requests is absent; /v1/operations is an AI-Hub-side client connector with an incompatible schema; /v1/dispatch is the Hub's governed ingress.",
+    "hubBehaviourUntilResolved": "FAIL_CLOSED. routing.httpPath remains null and canonicalConnectorRequest.operationNames.declared remains empty. No adapter sends a request to any of /v1/dispatch, /v1/operations or /v1/service-requests until the owner confirms the contract.",
+    "whatThisLaneDidNotDo": [
+      "Did not select /v1/dispatch, /v1/operations or /v1/service-requests as the confirmed AI Hub connector path.",
+      "Did not invent a fallback, alias, dual-path transport or parallel connector.",
+      "Did not write code against any unconfirmed shape.",
+      "Did not conflate the Hub's /v1/operations/* monitoring routes with a governed invocation endpoint."
+    ],
+    "aiHubVerifiedEvidence": {
+      "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+      "method": "GitHub API read of thefsts/fsts-ai-hub (contents + code search), 2026-12-23",
+      "serviceRequestsSearch": {
+        "query": "service-requests repo:thefsts/fsts-ai-hub",
+        "totalCount": 0,
+        "conclusion": "VERIFIED_ABSENT \u2014 /v1/service-requests is not part of the AI Hub codebase"
+      },
+      "aiHubOperationsConnector": {
+        "file": "connectors/api-hub/src/index.ts",
+        "class": "ApiHubConnector",
+        "method": "invoke(request: ApiHubOperationRequest): Promise<ApiHubOperationResponse>",
+        "httpMethod": "POST",
+        "httpPath": "/v1/operations",
+        "authentication": "Authorization: Bearer <short-lived service token from getServiceToken()>",
+        "correlationHeader": "x-correlation-id",
+        "requestSchema": "ApiHubOperationRequestSchema (packages/contracts/src/connectors.ts)",
+        "responseSchema": "ApiHubOperationResponseSchema (packages/contracts/src/connectors.ts)",
+        "contractVersion": "v1 (CONNECTORS_CONTRACT_VERSION)",
+        "side": "FSTS_AI_HUB (client connector) \u2014 NOT a Hub-hosted endpoint",
+        "conclusion": "VERIFIED_AI_HUB_CLIENT_CONNECTOR \u2014 incompatible with Hub governed ingress /v1/dispatch"
+      },
+      "schemaIncompatibility": {
+        "aiHubOperationRequestFields": [
+          "contractVersion",
+          "operationId",
+          "tenantId",
+          "organizationId",
+          "environmentId",
+          "connectedSystemId",
+          "credentialRef",
+          "parameters",
+          "dataClassification",
+          "correlationId",
+          "idempotencyKey",
+          "timeoutMs",
+          "requestedAt"
+        ],
+        "aiHubOperationResponseFields": [
+          "contractVersion",
+          "correlationId",
+          "outcome (success|error|timeout|rate_limited)",
+          "statusCode",
+          "payload",
+          "errorCode",
+          "retryable",
+          "completedAt"
+        ],
+        "hubDispatchRequestShape": "{ envelope: GovernedRequest, body: string }",
+        "hubDispatchSuccess": "HTTP 202 + strict SignedReceipt (subjectType SERVICE_REQUEST, status ACCEPTED|DUPLICATE, accepted true)",
+        "note": "The AI Hub connector's request/response shape, Bearer-token auth and outcome enum do not match the Hub's signed governed envelope ingress. No field mapping exists; a formal owner decision is required."
+      },
+      "hubOperationsMonitoringRoutesConfirmed": [
+        "POST /v1/operations/events",
+        "GET /v1/operations/events",
+        "GET /v1/operations/readiness",
+        "GET /v1/operations/metrics"
+      ]
+    }
+  },
+  "lastReviewed": "2026-12-23",
+  "reviewedAgainst": {
+    "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
+    "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953"
+  }
+}
