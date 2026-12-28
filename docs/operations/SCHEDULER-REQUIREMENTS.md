@@ -136,3 +136,69 @@ true in `main.ts`, where the outbox driver runs before the governed worker).
 - It does not claim Chat 1 has agreed to any requirement above.
 - It does not change the fail-closed default: outbound delivery remains
   disabled until separately authorized.
+
+## Chat 1 response — 2026-12-23
+
+Chat 1 (platform integration authority) accepts R1–R7 and answers the four open
+questions. All answers are implemented on `phase9/final-api-hub-convergence`.
+
+1. **Outbox-specific cadence — yes.** The outbox driver now runs on its own
+   independent timer, separate from the governed dispatch loop, so outbox
+   delivery can never block or be blocked by dispatch. The cadence is
+   `API_HUB_WORKER_OUTBOX_POLL_INTERVAL_MS` (default 2000 ms) and the dispatch
+   cadence remains `API_HUB_WORKER_POLL_INTERVAL_MS` (default 1000 ms). Both
+   loops share one bounded jitter setting, `API_HUB_WORKER_TICK_JITTER_MS`
+   (default 250 ms, hard-bounded to 0..5000 ms), re-drawn per tick as
+   `interval + floor(random() * jitterMs)` so a worker fleet does not claim in
+   lockstep (R1). Implemented in `apps/worker/src/loop.ts` and
+   `apps/worker/src/main.ts`; pinned by `tests/unit/worker-cadence-lease.test.ts`.
+
+2. **Lease-owner identity — `worker:<subsystem>:<environment>:<instanceId>`.**
+   `instanceId` is `API_HUB_WORKER_INSTANCE_ID` when explicitly configured
+   (e.g. a pod name), otherwise `<hostname>:<pid>`, which is stable for the
+   process lifetime and distinct across processes and hosts. The outbox driver
+   still honours an explicit `API_HUB_DEV_OUTBOX_LEASE_OWNER` override for
+   backwards compatibility, but the derived identity is the default. The guard
+   `assertLeaseCoversTick` fails closed with `CONFIG_INVALID` when a lease is
+   shorter than `tick interval + max delivery latency` (R2); it is applied to
+   both the queue lease and the outbox lease at startup. Implemented in
+   `apps/worker/src/instance.ts`.
+
+3. **Quarantine reconciliation — no scheduler-owned job.** Reconciliation
+   remains operator-driven and single-writer per R3: the scheduler never
+   auto-resolves a quarantined entry. The scheduler's health snapshot does
+   surface a `DEGRADED` queue component and emits a `SERVICE_DEGRADED`
+   operational event when quarantined or dead-lettered entries exist, so the
+   condition is observable without being auto-remediated. Dead-letter emission
+   and retry-budget ownership remain with the delivery lane (R4).
+
+4. **Purge invocation — scheduled hourly, no force flag.** `convex/crons.ts`
+   registers `outbox-retention-purge` hourly against
+   `internal.scheduler.runOutboxRetention`, which delegates to the same
+   `purgeExpiredOperationalOutboxCore` used by the operator mutation (one
+   implementation, no duplication). It purges only terminal entries past
+   `expiresAt`, takes no force flag, and returns the purged counts
+   (`purged`, `purgedAttempts`, `purgedAcks`) for logging. The same scheduler
+   also owns grant expiry (1 minute), general retention (hourly), and the SLO,
+   operational-metrics and component-health rollups (5 minutes).
+
+### Cadence summary (single authoritative scheduler)
+
+| Job | Entry point | Cadence |
+| --- | --- | --- |
+| Capability grant expiry | `internal.scheduler.runGrantExpiry` | 1 minute |
+| Retention sweep (observations, events, idempotency, nonces, resend) | `internal.scheduler.runRetentionSweep` | 1 hour |
+| Outbox retention purge | `internal.scheduler.runOutboxRetention` | 1 hour |
+| SLO window rollup | `internal.scheduler.runSloRollup` | 5 minutes |
+| Operational metrics rollup | `internal.scheduler.runOperationalMetricsRollup` | 5 minutes |
+| Component health snapshot | `internal.scheduler.runHealthSnapshot` | 5 minutes |
+
+Worker loops (independent of the Convex scheduler):
+
+| Loop | Cadence | Jitter |
+| --- | --- | --- |
+| Governed dispatch | `API_HUB_WORKER_POLL_INTERVAL_MS` (default 1000 ms) | `API_HUB_WORKER_TICK_JITTER_MS` (default 250 ms) |
+| Operational outbox driver | `API_HUB_WORKER_OUTBOX_POLL_INTERVAL_MS` (default 2000 ms) | `API_HUB_WORKER_TICK_JITTER_MS` (default 250 ms) |
+
+Shutdown drains the outbox loop first, then the dispatch loop, so the worker
+stops claiming new outbox leases before it stops processing dispatch work (R2).

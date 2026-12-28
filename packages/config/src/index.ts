@@ -32,6 +32,22 @@ export const configSchema = z.object({
   API_HUB_CONSOLE_PORT: z.coerce.number().int().positive().default(3000),
   API_HUB_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4),
   API_HUB_WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(1000),
+  /**
+   * Independent outbox-driver cadence (ms). The outbox loop runs on its own
+   * timer so outbox delivery never blocks or is blocked by dispatch (R1).
+   */
+  API_HUB_WORKER_OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2000),
+  /**
+   * Bounded per-tick jitter (ms). Each tick is scheduled at
+   * `interval + floor(random() * jitterMs)`, so a fleet of workers never
+   * synchronises on the same instant (R1). Bounded to 0..5000 ms.
+   */
+  API_HUB_WORKER_TICK_JITTER_MS: z.coerce.number().int().min(0).max(5000).default(250),
+  /**
+   * Stable per-instance worker identity. Defaults to `<hostname>:<pid>`
+   * when unset; used to derive the lease-owner identity (R2).
+   */
+  API_HUB_WORKER_INSTANCE_ID: z.string().optional(),
   API_HUB_LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   API_HUB_SIGNING_KEY_ID: z.string().min(1).default('local-dev-key-0001'),
   API_HUB_SIGNING_ALGORITHM: z
@@ -211,6 +227,8 @@ export const configSchema = z.object({
   API_HUB_DEV_OUTBOX_LEASE_OWNER: z.string().optional(),
   /** Outbox reservation lease duration in ms (bounded server-side). */
   API_HUB_DEV_OUTBOX_LEASE_MS: z.coerce.number().int().positive().default(30000),
+  /** Max expected single-delivery latency (ms); the lease must cover tick + this (R2). */
+  API_HUB_DEV_OUTBOX_MAX_DELIVERY_LATENCY_MS: z.coerce.number().int().positive().default(10000),
   /** Max outbox entries claimed per driver tick. */
   API_HUB_DEV_OUTBOX_BATCH_LIMIT: z.coerce.number().int().positive().default(10),
   /** Key id of the shared HMAC key that verifies acknowledgement signatures. */

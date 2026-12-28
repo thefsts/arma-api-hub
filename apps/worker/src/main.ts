@@ -9,6 +9,12 @@
 // is disabled by default, so the loop idles: it proves the governed wiring
 // without performing any delivery and without inventing production
 // infrastructure.
+//
+// CADENCE (PR #22 R1): governed dispatch and durable outbox delivery run on
+// INDEPENDENT loops with independent intervals and bounded jitter, so a slow
+// dispatch tick cannot starve delivery (and vice versa) and multiple worker
+// instances do not claim in lockstep. Each loop is single-flight and drains on
+// shutdown (R2).
 
 import { loadConfig, type ApiHubConfig } from '@arma/config';
 import { SafeLogger } from '@arma/observability';
@@ -25,6 +31,7 @@ import {
 } from './outboxDriver.js';
 import { HttpRegivantaTarget } from './regivantaTarget.js';
 import { loadNotificationTransport } from './notificationTransport.js';
+import { assertLeaseCoversTick, resolveLeaseOwner, resolveWorkerInstanceId } from './instance.js';
 
 /**
  * Compose the durable outbox delivery driver.
@@ -34,7 +41,7 @@ import { loadNotificationTransport } from './notificationTransport.js';
  * When the outbox IS enabled but misconfigured, this throws so the worker fails
  * at startup rather than silently running without delivery.
  */
-function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger): OutboxDriver {
+function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger, instanceId: string): OutboxDriver {
   const boundary = loadOperationalOutboxBoundary(config);
   if (boundary === null) return createDisabledOutboxDriver();
 
@@ -55,6 +62,18 @@ function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger): OutboxDriver {
     throw new Error('CONFIG_INVALID: API_HUB_DEV_OUTBOX_DELIVERY_AUTH_TOKEN is required');
   }
 
+  // R2: lease owner is stable per instance and distinct across instances.
+  const leaseOwner =
+    config.API_HUB_DEV_OUTBOX_LEASE_OWNER ??
+    resolveLeaseOwner('outbox', config.API_HUB_ENV, instanceId);
+  // R2: the lease must cover the tick interval plus the max delivery latency.
+  assertLeaseCoversTick({
+    leaseMs: config.API_HUB_DEV_OUTBOX_LEASE_MS,
+    tickIntervalMs: config.API_HUB_WORKER_OUTBOX_POLL_INTERVAL_MS,
+    maxDeliveryLatencyMs: config.API_HUB_DEV_OUTBOX_MAX_DELIVERY_LATENCY_MS,
+    label: 'outbox',
+  });
+
   const target = new HttpRegivantaTarget({
     endpoint,
     authToken,
@@ -66,7 +85,7 @@ function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger): OutboxDriver {
     boundary,
     target,
     clock: () => Date.now(),
-    leaseOwner: config.API_HUB_DEV_OUTBOX_LEASE_OWNER ?? `worker:${config.API_HUB_ENV}`,
+    leaseOwner,
     serviceId,
     environment,
     leaseMs: config.API_HUB_DEV_OUTBOX_LEASE_MS,
@@ -85,9 +104,14 @@ function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger): OutboxDriver {
   });
 }
 
+function errorCodeOf(error: unknown): string {
+  return error instanceof Error ? error.message.slice(0, 64) : 'UNKNOWN';
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const log = new SafeLogger({ level: config.API_HUB_LOG_LEVEL });
+  const instanceId = resolveWorkerInstanceId(config);
 
   // Load the governed boundary first: it fails closed (throws) on a
   // misconfigured DEVELOPMENT boundary before the worker starts.
@@ -99,8 +123,17 @@ async function main(): Promise<void> {
   const queue: Queue<GovernedDispatchJobPayload> =
     durableQueue ?? new InMemoryQueue<GovernedDispatchJobPayload>();
 
+  // R2: the governed-queue lease must cover the dispatch tick + request timeout.
+  assertLeaseCoversTick({
+    leaseMs: config.API_HUB_DEV_QUEUE_LEASE_MS,
+    tickIntervalMs: config.API_HUB_WORKER_POLL_INTERVAL_MS,
+    maxDeliveryLatencyMs: config.API_HUB_DEV_REQUEST_TIMEOUT_MS,
+    label: 'queue',
+  });
+
   log.info('worker.started', {
     environment: config.API_HUB_ENV,
+    instanceId,
     outboundDeliveryDisabled: config.API_HUB_OUTBOUND_DELIVERY_DISABLED,
     queue: durableQueue === null ? 'in-memory-dev-only' : 'durable-http',
   });
@@ -125,45 +158,90 @@ async function main(): Promise<void> {
   // Durable operational outbox delivery driver. Disabled by default: the
   // returned driver claims nothing and delivers nothing unless the outbox is
   // explicitly enabled and fully configured.
-  const outboxDriver = loadOutboxDriver(config, log);
+  const outboxDriver = loadOutboxDriver(config, log, instanceId);
   // Notification transport is DISABLED by default and sends nothing.
   const notificationTransport = loadNotificationTransport(config);
+  const outboxEnabled = config.API_HUB_DEV_OUTBOX_ENABLED === true;
   log.info('worker.outbox', {
-    outboxEnabled: config.API_HUB_DEV_OUTBOX_ENABLED === true,
+    outboxEnabled,
     notificationTransportEnabled: notificationTransport.enabled,
   });
 
-  const tick = async (): Promise<void> => {
+  // Independent outbox tick: claims and delivers one bounded batch. Its own
+  // loop means a slow governed-dispatch tick cannot starve delivery.
+  const outboxTick = async (): Promise<void> => {
+    const startedAt = Date.now();
+    const result = await outboxDriver.runOnce(Date.now());
+    log.info('worker.outbox.tick', {
+      outboxEnabled,
+      claimed: result.claimed,
+      delivered: result.delivered,
+      acknowledged: result.acknowledged,
+      retried: result.retried,
+      failed: result.failed,
+      abandoned: result.abandoned,
+      ackRejected: result.ackRejected,
+      errors: result.errors,
+      durationMs: Date.now() - startedAt,
+    });
+  };
+
+  // Governed-dispatch tick: routes and processes governed work only.
+  const dispatchTick = async (): Promise<void> => {
+    const startedAt = Date.now();
     const now = Date.now();
-    // The outbox driver is independent of the governed dispatch path: a
-    // dispatch tick failure must not stop operational delivery from draining.
-    await outboxDriver.runOnce(now);
     if (worker === null) {
       // No boundary: reserve-and-hold nothing; simply idle.
       await queue.reserve(now);
-      return;
+    } else {
+      await worker.runOnce(now);
     }
-    await worker.runOnce(now);
+    log.info('worker.dispatch.tick', {
+      outboxEnabled,
+      durationMs: Date.now() - startedAt,
+    });
   };
 
-  const loop = createWorkerLoop({
+  const dispatchLoop = createWorkerLoop({
     intervalMs: config.API_HUB_WORKER_POLL_INTERVAL_MS,
-    tick,
+    jitterMs: config.API_HUB_WORKER_TICK_JITTER_MS,
+    tick: dispatchTick,
     onTickError: (error: unknown) => {
       log.error('worker.tick.failed', {
+        loop: 'dispatch',
         errorClass: 'WORKER_TICK_FAILED',
-        errorCode: error instanceof Error ? error.message.slice(0, 64) : 'UNKNOWN',
+        errorCode: errorCodeOf(error),
       });
     },
     onStop: () => {
-      log.info('worker.stopped', {});
+      log.info('worker.dispatch.stopped', {});
     },
   });
 
-  loop.start();
+  const outboxLoop = createWorkerLoop({
+    intervalMs: config.API_HUB_WORKER_OUTBOX_POLL_INTERVAL_MS,
+    jitterMs: config.API_HUB_WORKER_TICK_JITTER_MS,
+    tick: outboxTick,
+    onTickError: (error: unknown) => {
+      log.error('worker.tick.failed', {
+        loop: 'outbox',
+        errorClass: 'WORKER_TICK_FAILED',
+        errorCode: errorCodeOf(error),
+      });
+    },
+    onStop: () => {
+      log.info('worker.outbox.stopped', {});
+    },
+  });
+
+  dispatchLoop.start();
+  outboxLoop.start();
 
   const shutdown = (): void => {
-    void loop.stop();
+    // Graceful drain (R2): stop claiming new outbox leases first, then stop the
+    // governed dispatch loop. Each stop() resolves after its in-flight tick
+    // settles, so an in-flight delivery is never abandoned mid-attempt.
+    void outboxLoop.stop().then(() => dispatchLoop.stop());
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
