@@ -72,7 +72,47 @@ export const record = internalMutation({
   },
 });
 
-export const markVerified = internalMutation({
+/**
+ * A well-formed SHA-256 digest: 64 lowercase hexadecimal characters.
+ * SEC-03: a receipt whose recorded `bodyHash` is not a valid SHA-256 digest is
+ * malformed and must never be marked as metadata-validated.
+ */
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Validate a recorded receipt's METADATA before it is stamped.
+ *
+ * ---------------------------------------------------------------------------
+ * PM finding 5 — WHAT THIS IS AND WHAT IT IS NOT
+ * ---------------------------------------------------------------------------
+ * This is METADATA VALIDATION. It is NOT cryptographic verification, and it
+ * must never be named, documented, or consumed as if it were.
+ *
+ * The Hub stores only `bodyHash`, `signatureAlgorithm`, `keyId` and `serviceId`
+ * for a receipt — it never stores the receipt's signature value and never
+ * holds the issuer's signing secret. There is therefore nothing here that could
+ * be cryptographically verified: no signature bytes to check and no trusted key
+ * material to check them against.
+ *
+ * Cryptographic receipt verification exists, and it happens elsewhere, at the
+ * party that actually holds the verification secret:
+ *   * `verifySignedReceipt()` in `@arma/compliance-core-client` — used by the
+ *     Product→Hub HTTP transport (a product verifies the Hub's acceptance
+ *     receipt) and by the Hub→Core contract-backed transport (the Hub
+ *     verifies the Core's execution receipt).
+ *
+ * What this mutation DOES check (fail closed — returns `false` and stamps
+ * nothing when either fails):
+ *   1. the recorded `bodyHash` is a well-formed SHA-256 digest; and
+ *   2. the receipt's key binding (`keyId` + `serviceId`) resolves to a
+ *      provisioned, non-revoked credential version. A receipt that claims a key
+ *      no provisioned credential vouches for is not a well-formed receipt.
+ *
+ * On success it stamps `metadataValidatedAt` and `verificationKind:
+ * 'METADATA_ONLY'`. The discriminator is written on every stamp so a reader can
+ * never mistake this for a cryptographic verification.
+ */
+export const markMetadataValidated = internalMutation({
   args: { receiptId: v.string() },
   returns: v.boolean(),
   handler: async (ctx, args) => {
@@ -81,7 +121,29 @@ export const markVerified = internalMutation({
       .withIndex('by_receiptId', (q) => q.eq('receiptId', args.receiptId))
       .first();
     if (!record) return false;
-    await ctx.db.patch(record._id, { verifiedAt: Date.now() });
+
+    // 1. The recorded body hash must be a valid SHA-256 digest.
+    if (!SHA256_HEX.test(record.bodyHash)) return false;
+
+    // 2. The receipt must bind to a provisioned credential version for the
+    //    recorded service. A PENDING or REVOKED version cannot vouch for a
+    //    receipt; a RETIRED version can (it may have signed before rotation).
+    const versions = await ctx.db
+      .query('credentialVersions')
+      .withIndex('by_keyId', (q) => q.eq('keyId', record.keyId))
+      .take(50);
+    const provisioned = versions.some(
+      (credential) =>
+        credential.serviceId === record.serviceId &&
+        (credential.state === 'ACTIVE' || credential.state === 'RETIRED'),
+    );
+    if (!provisioned) return false;
+
+    // METADATA ONLY. No signature was checked — see the doc block above.
+    await ctx.db.patch(record._id, {
+      metadataValidatedAt: Date.now(),
+      verificationKind: 'METADATA_ONLY',
+    });
     return true;
   },
 });

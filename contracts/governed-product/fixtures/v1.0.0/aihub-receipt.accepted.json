@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0.0",
+  "receiptId": "rcpt-aihub-fixture-0001",
+  "subjectId": "req-aihub-fixture-00001",
+  "subjectType": "SERVICE_REQUEST",
+  "status": "ACCEPTED",
+  "accepted": true,
+  "receivedBodyHash": "e6a130e21421537a09e95e5636f7949011e980df1dcaf9281d2c0617caa23328",
+  "acceptedAt": "1700000000000",
+  "issuer": "aihub-synthetic-fixture",
+  "correlation": {
+    "correlationId": "corr-aihub-fixture-0001"
+  },
+  "receiptHash": "bd34f9143bd2861e7b15a228da5a6b5fa9ee0c1e6d78b1df33c4c7b53d1f4e95",
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "keyId": "aihub-fixture-key-0001",
+    "value": "d33fa97253ad80b08fdc15e6b2b7779ab6dbf234147afb50d371e56d3baff484"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "id": "FSTS-HUB-API-ERROR-ALIAS",
+  "version": "1.0.0",
+  "amendment": "POST-PHASE-8 CONTRACT RECONCILIATION \u2014 CHAT 6 ADMISSION/POLICY RECONCILIATION",
+  "description": "Normalises the internal error codes emitted by the ARMA API Hub runtime and by the Chat 6 admission/policy/auth packages into the closed SDK denial vocabulary (CORE_DENIAL_CODES + HUB_DENIAL_CODES) before mapping. It does NOT add new denial codes and does NOT expand the bounded vocabulary: an unknown code still FAILS CLOSED to UPSTREAM_UNAVAILABLE/TERMINAL. The original Hub code is preserved as the mapping `cause`.",
+  "source": {
+    "hubRuntime": "apps/api/src/app.ts (PR #10 convergence candidate b0920cb)",
+    "chat6Admission": "packages/policy/src/admission.ts (Chat 6 PR #19 head ed2175d)",
+    "chat6Policy": "packages/policy/src/index.ts (Chat 6 PR #19 head ed2175d)",
+    "chat6Auth": "packages/auth/src/index.ts (Chat 6 PR #19 head ed2175d)",
+    "chat6Replay": "apps/api/src/replay.ts (Chat 6 PR #19 head ed2175d)",
+    "authoritativeModule": "packages/governed-product-client/src/denial-map.ts"
+  },
+  "rule": "normalizeHubErrorCode(code) returns `code` when it is already in the closed denial vocabulary, otherwise the alias target below, otherwise null. A null result is treated by the transport as an unrecognised code and falls back to the status-derived bounded code \u2014 never to success and never to unbounded vocabulary.",
+  "aliasTargetRule": "Every alias target is a canonical code that already exists in the closed mapping (CORE_DENIAL_CODES or HUB_DENIAL_CODES) and therefore has exactly one bounded failure and one retry disposition in denial-mapping.json.",
+  "aliases": {
+    "CREDENTIAL_UNKNOWN": "AUTHENTICATION_FAILED",
+    "CREDENTIAL_SERVICE_MISMATCH": "AUTHENTICATION_FAILED",
+    "AUDIENCE_MISMATCH": "AUTHENTICATION_FAILED",
+    "SIGNATURE_INVALID": "AUTHENTICATION_FAILED",
+    "SIGNATURE_KEY_MISMATCH": "AUTHENTICATION_FAILED",
+    "SIGNATURE_ALGORITHM_UNSUPPORTED": "AUTHENTICATION_FAILED",
+    "SIGNATURE_INPUT_INVALID": "AUTHENTICATION_FAILED",
+    "SIGNATURE_TIMESTAMP_INVALID": "AUTHENTICATION_FAILED",
+    "SIGNATURE_CLOCK_SKEW_EXCEEDED": "AUTHENTICATION_FAILED",
+    "SIGNATURE_NONCE_INVALID": "AUTHENTICATION_FAILED",
+    "SIGNATURE_BODY_HASH_INVALID": "AUTHENTICATION_FAILED",
+    "SIGNATURE_SIGNATURE_MISMATCH": "AUTHENTICATION_FAILED",
+    "ENVELOPE_INVALID": "VALIDATION_FAILED",
+    "BODY_HASH_MISMATCH": "INTEGRITY_FAILED",
+    "SCHEMA_VERSION_UNSUPPORTED": "UNSUPPORTED_VERSION",
+    "NONCE_REPLAYED": "REPLAY_DENIED",
+    "POLICY_DENIED": "AUTHORIZATION_DENIED",
+    "TENANT_REQUIRED": "TENANT_DENIED",
+    "TENANT_MISMATCH": "TENANT_DENIED",
+    "CAPABILITY_MISSING": "AUTHORIZATION_DENIED",
+    "CAPABILITY_DIRECTION_MISMATCH": "AUTHORIZATION_DENIED",
+    "CLASSIFICATION_EXCEEDED": "AUTHORIZATION_DENIED",
+    "DESTINATION_NOT_ALLOWED": "AUTHORIZATION_DENIED",
+    "SERVICE_UNKNOWN": "AUTHORIZATION_DENIED",
+    "KILL_SWITCH_ENGAGED": "ROLLOUT_BLOCKED",
+    "SERVICE_NOT_ACTIVE": "ROLLOUT_BLOCKED",
+    "SERVICE_NOT_APPROVED": "ROLLOUT_BLOCKED",
+    "ENVIRONMENT_MISMATCH": "ENVIRONMENT_DENIED",
+    "INGRESS_NOT_CONFIGURED": "DEPENDENCY_UNAVAILABLE",
+    "RECEIPT_SIGNING_NOT_CONFIGURED": "DEPENDENCY_UNAVAILABLE"
+  },
+  "reconciliationNotes": {
+    "credentialServiceBinding": "Chat 6 CREDENTIAL_SERVICE_MISMATCH (a key may only sign for the service that owns it) normalises to AUTHENTICATION_FAILED/TERMINAL.",
+    "signatureKeyBinding": "Chat 6 SIGNATURE_KEY_MISMATCH (envelope.signature.keyId !== envelope.keyId) normalises to AUTHENTICATION_FAILED/TERMINAL.",
+    "tenantRequiredValidation": "Chat 6 TENANT_REQUIRED (tenant-scoped or REGULATED service with no tenant) normalises to TENANT_DENIED/TERMINAL \u2014 an absent tenant is denied, never silently unscoped.",
+    "replayDenial": "Chat 6 NONCE_REPLAYED (InMemoryReplayGuard.consume) normalises to REPLAY_DENIED/TERMINAL.",
+    "heldStates": "KILL_SWITCH_ENGAGED, SERVICE_NOT_ACTIVE and SERVICE_NOT_APPROVED normalise to ROLLOUT_BLOCKED so their disposition stays HELD, distinct from TERMINAL, AMBIGUOUS and CLEAN_RETRYABLE."
+  },
+  "counts": {
+    "aliases": 30
+  },
+  "failClosedDefault": {
+    "code": "UPSTREAM_UNAVAILABLE",
+    "disposition": "TERMINAL"
+  }
+}

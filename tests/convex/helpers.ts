@@ -69,9 +69,23 @@ export async function seedAuthorization(t: TestConvex, seed: AuthorizationSeed):
   });
 }
 
-/** Build a `withIdentity` argument bound to the trusted issuer. */
+/**
+ * Build a `withIdentity` argument bound to the trusted issuer.
+ *
+ * The identity carries a second-factor `amr` claim by default so that governed
+ * administrative actions (which require MFA assurance) can be exercised by
+ * tests. Use `identityWithoutMfa` to prove the fail-closed negative case.
+ */
 export function identity(subject: string, issuer: string = TRUSTED_ISSUER) {
-  return { subject, issuer };
+  return { subject, issuer, amr: ['pwd', 'otp'] };
+}
+
+/**
+ * Build a `withIdentity` argument with NO second-factor claim. A password-only
+ * identity must never satisfy governed administrative authority.
+ */
+export function identityWithoutMfa(subject: string, issuer: string = TRUSTED_ISSUER) {
+  return { subject, issuer, amr: ['pwd'] };
 }
 
 /** A global FSTS owner/admin identity (the only cross-scope grant). */
@@ -85,5 +99,33 @@ export async function seedGlobalAdmin(t: TestConvex): Promise<void> {
     roles: ['admin'],
     global: true,
     environments: ['DEVELOPMENT', 'PREVIEW', 'PRODUCTION'],
+  });
+}
+
+/**
+ * Seed a provisioned credential version for a credential reference.
+ *
+ * SEC-01: the routing gate only admits a route whose `credentialReference`
+ * resolves to a PROVISIONED, ACTIVE credential version bound to the service
+ * identity. A fixture that registers an ACTIVE onboarding must therefore also
+ * provision the credential it references — otherwise the gate (correctly)
+ * denies with `AUTHENTICATION_FAILED`.
+ */
+export async function seedCredentialVersion(
+  t: Pick<TestConvex, 'run'>,
+  keyId: string,
+  serviceId: string,
+  state: 'PENDING' | 'ACTIVE' | 'RETIRED' | 'REVOKED' = 'ACTIVE',
+): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.insert('credentialVersions', {
+      serviceId,
+      keyId,
+      version: 1,
+      state,
+      algorithm: 'HMAC-SHA256',
+      createdAt: 1_700_000_000_000,
+      ...(state === 'ACTIVE' ? { activatedAt: 1_700_000_000_000 } : {}),
+    });
   });
 }

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "receiptId": "rcpt-core-fixture-0002",
+  "subjectId": "req-core-fixture-000001",
+  "subjectType": "SERVICE_REQUEST",
+  "status": "REJECTED",
+  "accepted": false,
+  "receivedBodyHash": "3c102a5266c549dd1caf701e1492491d889ba25ba353231a199f1d871a0a5a02",
+  "acceptedAt": "1700000000000",
+  "issuer": "arma-compliance-core",
+  "correlation": {
+    "correlationId": "corr-core-fixture-0001"
+  },
+  "reasonCode": "POLICY_DENIED",
+  "receiptHash": "963342a370d13763978d2f8439719e928cb635354d01bcde7b9535ef7374c458",
+  "signature": {
+    "algorithm": "HMAC-SHA256",
+    "keyId": "core-fixture-key-0001",
+    "value": "72a6bbfbf6f5869b5213d29e2ee4dd3b69ab859fc947a8c065a6c4c32442f035"
+  }
+}

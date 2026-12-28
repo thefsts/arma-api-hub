@@ -86,6 +86,13 @@ export const activate = internalMutation({
         version: args.version,
       });
     }
+    // SEC-04: REVOKED is a TERMINAL credential state. Once a version is
+    // revoked, no subsequent activation (or rotation) may return it to ACTIVE.
+    // Fail closed by leaving the record untouched so the routing authority
+    // continues to deny with CREDENTIAL_REVOKED / TERMINAL.
+    if (record.state === 'REVOKED') {
+      return record._id;
+    }
     await ctx.db.patch(record._id, { state: 'ACTIVE', activatedAt: Date.now() });
     return record._id;
   },
@@ -104,6 +111,11 @@ export const retire = internalMutation({
         keyId: args.keyId,
         version: args.version,
       });
+    }
+    // SEC-04: retirement must never clear the terminal REVOKED marker. A
+    // revoked version stays REVOKED so the routing authority keeps denying it.
+    if (record.state === 'REVOKED') {
+      return record._id;
     }
     await ctx.db.patch(record._id, { state: 'RETIRED', retiredAt: Date.now() });
     return record._id;
