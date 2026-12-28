@@ -213,6 +213,31 @@ export const costReconciliationResolutionValidator = v.union(
   v.literal('DUPLICATE_SUPPRESSED'),
 );
 
+/**
+ * How a QUARANTINED governed job is reconciled (Phase 9, Chat 3).
+ *
+ * A quarantined job is an AMBIGUOUS delivery: the Hub cannot tell whether the
+ * external side effect was applied. Reconciliation never guesses. The operator
+ * (or the reconciler that observed the external system) must state which of the
+ * three mutually-exclusive facts is true:
+ *
+ *   * CONFIRMED_DELIVERED     — the side effect WAS applied. The job is ACKED
+ *                               and never replayed.
+ *   * CONFIRMED_NOT_DELIVERED — the side effect was NOT applied (verified
+ *                               absent). The job may be re-queued under the
+ *                               normal bounded retry budget.
+ *   * ABANDONED               — the operator declines to retry. The job is
+ *                               DEAD_LETTERED and never replayed.
+ *
+ * There is no "retry anyway" resolution: an unverified replay is exactly the
+ * blind replay this contract exists to prevent.
+ */
+export const quarantineResolutionValidator = v.union(
+  v.literal('CONFIRMED_DELIVERED'),
+  v.literal('CONFIRMED_NOT_DELIVERED'),
+  v.literal('ABANDONED'),
+);
+
 // --- Authorization ---
 
 /**
@@ -425,6 +450,7 @@ export const sloWindowInputValidator = v.object({
 /** Closed operational event kind set. Mirrors `@arma/observability`. */
 export const operationalEventKindValidator = v.union(
   v.literal('CREDENTIAL_EXPIRING'),
+  v.literal('CREDENTIAL_EXPIRED'),
   v.literal('CREDENTIAL_REVOKED'),
   v.literal('KILL_SWITCH_ENGAGED'),
   v.literal('KILL_SWITCH_RELEASED'),
@@ -433,10 +459,17 @@ export const operationalEventKindValidator = v.union(
   v.literal('SPENDING_LIMIT_WARNING'),
   v.literal('SPENDING_LIMIT_THROTTLED'),
   v.literal('SPENDING_LIMIT_BLOCKED'),
+  v.literal('COST_CONTROL_DENIED'),
   v.literal('INCIDENT_OPENED'),
   v.literal('INCIDENT_RESOLVED'),
   v.literal('RECONCILIATION_REQUIRED'),
   v.literal('RECONCILIATION_RESOLVED'),
+  v.literal('CONNECTOR_FAILURE'),
+  v.literal('DEPENDENCY_OUTAGE'),
+  v.literal('DELIVERY_FAILURE'),
+  v.literal('DEAD_LETTER'),
+  v.literal('AUTHORIZATION_FAILURE'),
+  v.literal('SERVICE_DEGRADED'),
 );
 
 export const operationalEventCategoryValidator = v.union(
@@ -446,6 +479,11 @@ export const operationalEventCategoryValidator = v.union(
   v.literal('SPENDING'),
   v.literal('INCIDENT'),
   v.literal('RECONCILIATION'),
+  v.literal('CONNECTOR'),
+  v.literal('DEPENDENCY'),
+  v.literal('DELIVERY'),
+  v.literal('AUTHORIZATION'),
+  v.literal('SERVICE'),
 );
 
 export const operationalEventSeverityValidator = v.union(

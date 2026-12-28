@@ -5,14 +5,16 @@
 **Coordinate against:** `thefsts/fsts-ai-hub` issue #10 (proposed service-request
 delivery interface)
 
-> **Access constraint (recorded honestly).** Only `thefsts/arma-api-hub` is
-> accessible to this lane. `thefsts/fsts-ai-hub` — including issue #10 and the
-> existing `/v1/operations` connector — **could not be inspected**. Every
-> statement below about the AI Hub side is therefore a *requirement or a
-> question*, not a claim about what the AI Hub repository currently contains.
+> **Access status (updated 2026-12-23).** `thefsts/fsts-ai-hub` is readable from
+> this lane via the GitHub API. Its `main` was read at
+> `ecec63b3116ef7ee839d81adb2150fc9cdf4b953`; the findings below are verified
+> from `connectors/api-hub/src/index.ts` and
+> `packages/contracts/src/connectors.ts` on that commit. `thefsts/fsts-ai-hub`
+> issue #10 itself was not readable, so the *agreement* remains a requirement.
 > Nothing here invents an endpoint, a scope, a key, or an authority that is not
-> already present in `arma-api-hub`. The reconciliation is **blocked on
-> AI-Hub-side confirmation** and is documented as such.
+> already present in `arma-api-hub` or verified in `fsts-ai-hub`. The
+> reconciliation is **blocked on AI-Hub-side confirmation** and is documented as
+> such.
 
 ---
 
@@ -62,11 +64,48 @@ This boundary is already encoded inside `arma-api-hub`:
 | `contracts/governed-product/fixtures/v1.0.0/aihub-receipt.{accepted,duplicate,rejected}.json` | SYNTHETIC AI Hub boundary receipts. | **Present, tested.** |
 | `contracts/governed-product/fixtures/v1.0.0/aihub-cost-reference.json` | AI Hub cost-event reference fixture (no monetary amount). | **Present, tested.** |
 
-**There is no `/v1/operations` connector in `arma-api-hub`.** The Hub's Phase 0
-HTTP surface declares only `GET /healthz`, `GET /readyz`, and `POST /v1/validate`
-(`apps/api/src/app.ts`). The `/v1/operations` connector referenced by the
-directive lives on the **AI Hub** side and could not be inspected. This lane did
-**not** create a competing connector.
+**The Hub's governed ingress is `POST /v1/dispatch`.** The convergence head
+(`apps/api/src/app.ts`) exposes the following HTTP surface: `GET /healthz`,
+`GET /readyz`, `GET /v1/health`, `GET /v1/metrics`, `POST /v1/validate`, and
+`POST /v1/dispatch`. `/v1/dispatch` accepts `{ envelope: GovernedRequest, body: string }`
+and, on success, returns **HTTP 202** with a strict `SignedReceipt` body
+(`subjectType: SERVICE_REQUEST`, `status: ACCEPTED | DUPLICATE`, `accepted: true`)
+and headers `x-arma-trace-id`, `x-arma-job-id`, `x-arma-receipt-status`. It
+authenticates the signed governed envelope, resolves the credential by
+`serviceIdentityId` (never a caller-supplied key id), enforces environment
+binding and clock skew, authorizes via `deriveHubScope(action)`, and fails
+closed with `503 INGRESS_NOT_CONFIGURED` / `503 RECEIPT_SIGNING_NOT_CONFIGURED`
+/ `503 DEPENDENCY_UNAVAILABLE` when it cannot durably enqueue or sign a receipt.
+
+**The Hub's `/v1/operations/*` routes are monitoring, not invocation.** The Hub
+also exposes `POST /v1/operations/events`, `GET /v1/operations/events`,
+`GET /v1/operations/readiness`, and `GET /v1/operations/metrics` behind an
+operator token. These are an authenticated **monitoring / operations** surface
+and are **not** a governed invocation endpoint. They must not be conflated with
+the AI Hub's existing `POST /v1/operations` connector path or with the Hub's
+`POST /v1/dispatch` governed ingress.
+
+**The AI Hub's existing connector is `POST /v1/operations` (verified).** Per AI
+Hub `main` `ecec63b3116ef7ee839d81adb2150fc9cdf4b953`, the AI Hub's
+`connectors/api-hub/src/index.ts` (`ApiHubConnector.invoke`) calls
+`POST /v1/operations` with a short-lived `Authorization: Bearer <token>`
+service token and an `x-correlation-id` header. Its request body is
+`ApiHubOperationRequestSchema` (`contractVersion`, `operationId`, `tenantId`,
+`organizationId`, `environmentId`, `connectedSystemId`, `credentialRef`,
+`parameters`, `dataClassification`, `correlationId`, `idempotencyKey`,
+`timeoutMs`, `requestedAt`); its reply is `ApiHubOperationResponseSchema`
+(`contractVersion`, `correlationId`, `outcome: success | error | timeout |
+rate_limited`, `statusCode`, `payload`, `errorCode`, `retryable`,
+`completedAt`), both from `packages/contracts/src/connectors.ts`
+(`CONNECTORS_CONTRACT_VERSION = "v1"`). That is a client-side connector path in
+the AI Hub repository, not a Hub-hosted governed invocation endpoint, and its
+schema is **incompatible** with the Hub's governed ingress (`{ envelope, body }`
+→ 202 + signed receipt). This lane did **not** create a competing connector.
+
+**`/v1/service-requests` does not exist in the AI Hub (verified).** A GitHub
+code search for `service-requests` in `thefsts/fsts-ai-hub` at `ecec63b3`
+returned `total_count: 0`. That candidate surface is closed as
+`VERIFIED_ABSENT`.
 
 ---
 
@@ -75,14 +114,35 @@ directive lives on the **AI Hub** side and could not be inspected. This lane did
 Each item states the requirement the API Hub can satisfy and the question that
 must be answered on the AI Hub side before any live integration.
 
-### 3.1 Existing `/v1/operations` connector
+### 3.0 Formal agreement on `/v1/dispatch` as the governed ingress
+
+- **API Hub position:** `POST /v1/dispatch` is the Hub's documented governed
+  ingress (request `{ envelope, body }`; 202 + signed receipt). AI Hub issue #10
+  comment `7969683792` documents this signed ingress. Authority and client
+  alignment still require **formal confirmation** from the AI Hub PM.
+- **Formal agreement requested:** the AI Hub PM is asked to confirm in writing
+  that `POST /v1/dispatch` is the authoritative governed ingress for
+  AI Hub \u2192 API Hub delivery, and to reconcile the AI Hub's existing
+  `POST /v1/operations` connector to it (or, if the AI Hub intends to keep its
+  own connector and have the Hub call it, to state the exact contract of
+  `/v1/operations`).
+- **Status:** `REQUESTED_NOT_YET_CONFIRMED`. The Hub stays fail-closed
+  (`routing.httpPath: null`, `operationNames.declared: []`) until confirmed.
+
+### 3.1 Existing `/v1/operations` connector (verified)
 
 - **API Hub position:** the Hub will not introduce a second, competing connector
   or an unapproved breaking contract. The existing `/v1/operations` connector is
   the AI Hub's surface; the API Hub is a *consumer/peer*, not a replacement.
-- **Blocked question:** the exact request/response shape, authentication, and
-  version of `/v1/operations` are not visible from this repo. Confirm them from
-  `fsts-ai-hub` issue #10 before any code is written against them.
+- **Verified shape (AI Hub `ecec63b3`):** `POST /v1/operations` with a Bearer
+  short-lived service token, `ApiHubOperationRequestSchema` →
+  `ApiHubOperationResponseSchema` (see §2). This is a client-side connector
+  path, not a Hub-hosted endpoint, and it does not match the Hub's governed
+  ingress.
+- **Blocked question:** whether the AI Hub keeps this connector and has the Hub
+  call it, or re-points it at the Hub's `POST /v1/dispatch` governed ingress,
+  is an **owner decision** (AI Hub PM). No code is written against an
+  unconfirmed direction.
 
 ### 3.2 Proposed service-request delivery interface
 
@@ -91,6 +151,8 @@ must be answered on the AI Hub side before any live integration.
   protocol. The API Hub's own `ComplianceCoreTransport` /
   `HttpHubTransport` are the reference implementations of the delivery +
   receipt pattern.
+- **Verified:** `/v1/service-requests` does not exist in the AI Hub
+  (`total_count: 0`). It is closed as `VERIFIED_ABSENT`.
 - **Requirement:** the AI Hub must publish an owner-confirmed endpoint contract
   (base URL, explicit paths, environment, apiVersion) before the Hub will call
   it. No default path is assumed.
@@ -180,13 +242,18 @@ labelled SYNTHETIC issuer/key, never an approved AI Hub identity).
 
 ## 6. Blocked dependency
 
-**AI Hub issue #10 (`thefsts/fsts-ai-hub/issues/10`) is inaccessible from this
-lane.** The `/v1/operations` connector shape, the AI Hub service identity, its
-receipt issuer/key material, its operation names, and its rotation procedure
-must be supplied by the AI Hub owner before live integration can be implemented.
-These are recorded as `receivingSideBlockers` in
-`contracts/ai-hub/ai-hub-connector-contract.json`
-(`AIHUB-10-CONNECTOR-CONTRACT`, `AIHUB-10-ISSUER-KEY-ROTATION`,
-`AIHUB-10-SERVICE-IDENTITY`, `AIHUB-10-OPERATION-NAMES`). Until then the API Hub
-side is complete and tested against the shared contracts, and fails closed on
-any unconfirmed AI Hub endpoint or untrusted receipt.
+**AI Hub issue #10 (`thefsts/fsts-ai-hub/issues/10`) was not readable from this
+lane, though the repository itself is.** The AI Hub's `/v1/operations` connector
+shape is now verified (see §2 and §3.1); the AI Hub service identity, its receipt
+issuer/key material, its operation names, and its rotation procedure must still
+be supplied by the AI Hub owner before live integration can be implemented.
+Formal agreement that `POST /v1/dispatch` is the authoritative governed ingress
+— and reconciliation of the existing `POST /v1/operations` connector to it — is
+requested from the AI Hub PM and is **not yet confirmed** (see
+`contractDiscrepancy.formalAgreementRequest` in
+`contracts/ai-hub/ai-hub-connector-contract.json`). These are recorded as
+`receivingSideBlockers` (`AIHUB-10-CONNECTOR-CONTRACT`,
+`AIHUB-10-ISSUER-KEY-ROTATION`, `AIHUB-10-SERVICE-IDENTITY`,
+`AIHUB-10-OPERATION-NAMES`). Until then the API Hub side is complete and tested
+against the shared contracts, and fails closed on any unconfirmed AI Hub
+endpoint or untrusted receipt.

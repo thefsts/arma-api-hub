@@ -36,6 +36,7 @@ export const write = internalMutation({
   },
 });
 
+import { emitOperationalEvent } from './lib/operationalEmit';
 /**
  * Durable sink for REJECTED administrative attempts.
  *
@@ -83,7 +84,7 @@ export const recordDeniedAdministration = internalMutation({
     // `unauthenticated` rather than being allowed to name itself.
     const subject = await getVerifiedSubject(ctx);
     const actor = subject ?? 'unauthenticated';
-    return await writeAuditEvent(ctx, {
+    const auditId = await writeAuditEvent(ctx, {
       actor,
       action: args.action,
       targetType: args.targetType,
@@ -95,6 +96,13 @@ export const recordDeniedAdministration = internalMutation({
         ...(args.reason !== undefined ? { reason: args.reason } : {}),
       },
     });
+    // At most one alert per actor, action and hour.
+    await emitOperationalEvent(ctx, {
+      eventKind: 'AUTHORIZATION_FAILURE',
+      dedupeKey: `denied:${actor}:${args.action}:${Math.floor(Date.now() / 3_600_000)}`,
+      subjectRef: args.targetId,
+    });
+    return auditId;
   },
 });
 

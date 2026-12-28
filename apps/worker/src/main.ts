@@ -10,13 +10,80 @@
 // without performing any delivery and without inventing production
 // infrastructure.
 
-import { loadConfig } from '@arma/config';
+import { loadConfig, type ApiHubConfig } from '@arma/config';
 import { SafeLogger } from '@arma/observability';
 import { loadGovernedBoundary, loadGovernedQueue } from './boundary.js';
 import { createGovernedWorker } from './composition.js';
 import { createWorkerLoop } from './loop.js';
 import { InMemoryQueue, type Queue } from './queue.js';
 import type { GovernedDispatchJobPayload } from './governedDispatch.js';
+import { loadOperationalOutboxBoundary } from './outboxBoundary.js';
+import {
+  createDisabledOutboxDriver,
+  createOutboxDriver,
+  type OutboxDriver,
+} from './outboxDriver.js';
+import { HttpRegivantaTarget } from './regivantaTarget.js';
+import { loadNotificationTransport } from './notificationTransport.js';
+
+/**
+ * Compose the durable outbox delivery driver.
+ *
+ * FAIL CLOSED: returns a disabled driver (claims nothing, delivers nothing)
+ * unless the outbox is explicitly enabled AND every required value is present.
+ * When the outbox IS enabled but misconfigured, this throws so the worker fails
+ * at startup rather than silently running without delivery.
+ */
+function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger): OutboxDriver {
+  const boundary = loadOperationalOutboxBoundary(config);
+  if (boundary === null) return createDisabledOutboxDriver();
+
+  const serviceId = config.API_HUB_DEV_OUTBOX_SERVICE_ID;
+  const environment = config.API_HUB_DEV_OUTBOX_ENVIRONMENT;
+  if (typeof serviceId !== 'string' || serviceId.length === 0) {
+    throw new Error('CONFIG_INVALID: API_HUB_DEV_OUTBOX_SERVICE_ID is required');
+  }
+  if (environment === undefined) {
+    throw new Error('CONFIG_INVALID: API_HUB_DEV_OUTBOX_ENVIRONMENT is required');
+  }
+  const endpoint = config.API_HUB_DEV_OUTBOX_DELIVERY_ENDPOINT;
+  const authToken = config.API_HUB_DEV_OUTBOX_DELIVERY_AUTH_TOKEN;
+  if (typeof endpoint !== 'string' || endpoint.length === 0) {
+    throw new Error('CONFIG_INVALID: API_HUB_DEV_OUTBOX_DELIVERY_ENDPOINT is required');
+  }
+  if (typeof authToken !== 'string' || authToken.length === 0) {
+    throw new Error('CONFIG_INVALID: API_HUB_DEV_OUTBOX_DELIVERY_AUTH_TOKEN is required');
+  }
+
+  const target = new HttpRegivantaTarget({
+    endpoint,
+    authToken,
+    timeoutMs: config.API_HUB_DEV_REQUEST_TIMEOUT_MS,
+    targetSystemId: config.API_HUB_DEV_OUTBOX_TARGET_SYSTEM,
+  });
+
+  return createOutboxDriver({
+    boundary,
+    target,
+    clock: () => Date.now(),
+    leaseOwner: config.API_HUB_DEV_OUTBOX_LEASE_OWNER ?? `worker:${config.API_HUB_ENV}`,
+    serviceId,
+    environment,
+    leaseMs: config.API_HUB_DEV_OUTBOX_LEASE_MS,
+    limit: config.API_HUB_DEV_OUTBOX_BATCH_LIMIT,
+    ...(config.API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY !== undefined
+      ? { ackSigningKey: config.API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY }
+      : {}),
+    onEvent: (event) => {
+      log.info('outbox.driver', {
+        eventType: event.type,
+        ...(event.outboxId !== undefined ? { outboxId: event.outboxId } : {}),
+        ...(event.attempts !== undefined ? { attempts: event.attempts } : {}),
+        ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
+      });
+    },
+  });
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -55,8 +122,22 @@ async function main(): Promise<void> {
           boundary,
         });
 
+  // Durable operational outbox delivery driver. Disabled by default: the
+  // returned driver claims nothing and delivers nothing unless the outbox is
+  // explicitly enabled and fully configured.
+  const outboxDriver = loadOutboxDriver(config, log);
+  // Notification transport is DISABLED by default and sends nothing.
+  const notificationTransport = loadNotificationTransport(config);
+  log.info('worker.outbox', {
+    outboxEnabled: config.API_HUB_DEV_OUTBOX_ENABLED === true,
+    notificationTransportEnabled: notificationTransport.enabled,
+  });
+
   const tick = async (): Promise<void> => {
     const now = Date.now();
+    // The outbox driver is independent of the governed dispatch path: a
+    // dispatch tick failure must not stop operational delivery from draining.
+    await outboxDriver.runOnce(now);
     if (worker === null) {
       // No boundary: reserve-and-hold nothing; simply idle.
       await queue.reserve(now);

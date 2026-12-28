@@ -61,10 +61,19 @@ describe('operational event taxonomy', () => {
       'INCIDENT_RESOLVED',
       'RECONCILIATION_REQUIRED',
       'RECONCILIATION_RESOLVED',
+      // Phase 9 Chat 3 — operational delivery event kinds.
+      'CREDENTIAL_EXPIRED',
+      'COST_CONTROL_DENIED',
+      'CONNECTOR_FAILURE',
+      'DEPENDENCY_OUTAGE',
+      'DELIVERY_FAILURE',
+      'DEAD_LETTER',
+      'AUTHORIZATION_FAILURE',
+      'SERVICE_DEGRADED',
     ]) {
       expect(isOperationalEventKind(kind)).toBe(true);
     }
-    expect(OPERATIONAL_EVENT_KINDS).toHaveLength(13);
+    expect(OPERATIONAL_EVENT_KINDS).toHaveLength(21);
   });
 
   it('maps every kind to a closed category and fixed severity', () => {

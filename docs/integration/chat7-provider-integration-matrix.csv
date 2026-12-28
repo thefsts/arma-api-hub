@@ -1,0 +1,21 @@
+provider,OPERON_CRM,ARMA_System_360,ARMA_Cannabis,Sports_Network,Euphoric_LS,TAYA,SERVEXA,PATCHES,Law_Shield,QUALIVANTA,REGIVANTA,FSTS_AI_Hub,FSTS_Compliance_Core,ARMA_API_Hub,evidence
+Resend,listing,,,,,confirmed,,,,,,, , ,TAYA/convex/email.ts; young-elevated-sports/lib/email.ts
+Square,listing,,,,,confirmed,,,,,,,,TAYA/lib/payment-connectors/src/square.ts; TAYA/convex/square.ts
+Stripe,dep+listing,,,,,stub,,,,,,,,operon-marketing/package.json; TAYA/lib/payment-connectors/src/index.ts
+Convex,,,,,,confirmed,,,,,,confirmed,,confirmed,TAYA/convex.json; fsts-ai-hub/.env.example; arma-api-hub/.env.example
+Clerk,,,,,,confirmed,,,,,,,,TAYA/convex/auth.config.ts; TAYA/vercel.json
+Vercel,,,,candidate,confirmed,,,,,,,,,TAYA/vercel.json; TAYA-Website/vercel.json; young-elevated-sports/docs/vercel-deployment.md
+OpenAI,,,,,,confirmed,,,,,,confirmed,,TAYA/convex/ai.ts; fsts-ai-hub/services/model-gateway/src/index.ts
+OPERON_CRM_API,,,,,,confirmed,,,,,,,,TAYA/convex/lib/crmProviders.ts; TAYA/convex/crm.ts
+Google_Maps_Places,,,,,,confirmed,,,,,,,,TAYA/convex/reviews.ts
+Facebook_Graph,,,,,,confirmed,,,,,,,,TAYA/convex/reviews.ts
+Yelp_Fusion,,,,,,confirmed,,,,,,,,TAYA/convex/reviews.ts
+Slack_webhook,,,,,,confirmed,,,,,,,,TAYA/scripts/src/sync-github.ts
+GitHub_API,,,,,,confirmed,,,,,,,,TAYA/scripts/src/sync-github.ts
+Google_Analytics,listing,,,,,,,,,,,,,operon-marketing/src/lib/analytics.ts
+PostHog,listing,,,,,,,,,,,,,operon-marketing/src/lib/analytics.ts
+Google_Cloud_Storage,,,,,,legacy_dead,,,,,,,,TAYA/convex/migrations/repairCorsairImages.ts
+OTEL_OTLP,,,,,,,,,,,,confirmed,,confirmed,arma-api-hub/.env.example; fsts-ai-hub/.env.example
+PostgreSQL_Redis,,,,,,,,,,,,,,confirmed,arma-api-hub/.env.example
+Law_Shield,,,,,,,,confirmed,,,,,,confirmed,arma-partner-api-sandbox/law-shield/; arma-api-hub/contracts/products/lawshield.compliance-assurance.register.json
+PATCHES,,,,,,,confirmed,,,,,,,confirmed,arma-partner-api-sandbox/patches/; arma-api-hub/contracts/products/patches.compliance-signals.register.json

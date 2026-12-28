@@ -38,9 +38,10 @@ import { internalMutation, internalQuery } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Id } from './_generated/dataModel';
 import { fail } from './lib/errors';
+import { emitOperationalEvent } from './lib/operationalEmit';
 import { writeAuditEvent } from './lib/audit';
 import { jobQueueDoc } from './lib/returns';
-import { jobQueueStatusValidator } from './lib/validators';
+import { jobQueueStatusValidator, quarantineResolutionValidator } from './lib/validators';
 
 export type JobQueueStatus =
   'READY' | 'IN_FLIGHT' | 'HELD' | 'QUARANTINED' | 'ACKED' | 'DEAD_LETTERED';
@@ -129,6 +130,20 @@ function requireValidPayloadJson(payloadJson: string): void {
   if (typeof parsed !== 'object' || parsed === null) {
     fail('VALIDATION_FAILED', 'payloadJson must encode a JSON object.');
   }
+}
+
+/** DEAD_LETTER observation for one job, in the same transaction. */
+async function emitDeadLetter(
+  ctx: MutationCtx,
+  row: { jobId: string; tenantId: string; environment: string },
+) {
+  await emitOperationalEvent(ctx, {
+    eventKind: 'DEAD_LETTER',
+    dedupeKey: `job:${row.jobId}`,
+    environment: row.environment,
+    tenantId: row.tenantId,
+    subjectRef: row.jobId,
+  });
 }
 
 async function findByJobId(ctx: QueryCtx | MutationCtx, jobId: string) {
@@ -258,6 +273,8 @@ function boundedAvailableAt(availableAt: number, base: number): number {
 // --- durable retry transition (DQ-04 / DQ-05) ------------------------------
 
 type RetryRow = {
+  tenantId: string;
+  environment: string;
   _id: Id<'jobQueue'>;
   jobId: string;
   status: JobQueueStatus;
@@ -319,6 +336,7 @@ async function applyRetryTransition(
         maxAttempts: row.maxAttempts,
       },
     });
+    await emitDeadLetter(ctx, row);
     return { jobId: row.jobId, status: 'DEAD_LETTERED' as const };
   }
 
@@ -563,6 +581,7 @@ async function reclaimExpiredLeases(
         completedAt: now,
         updatedAt: now,
       });
+      await emitDeadLetter(ctx, row);
       await writeAuditEvent(ctx, {
         actor,
         action: 'jobQueue.lease_expired.dead_letter',
@@ -792,6 +811,7 @@ export const deadLetter = internalMutation({
       outcome: 'FAILURE',
       metadata: { status: 'DEAD_LETTERED', reason: args.reason, attempt: row.attempt },
     });
+    await emitDeadLetter(ctx, row);
     return { jobId: args.jobId, status: 'DEAD_LETTERED' as const };
   },
 });
@@ -869,6 +889,12 @@ export const holdForReconciliation = internalMutation({
       reason: args.reason,
       leaseOwner: undefined,
       leaseExpiresAt: undefined,
+      // A fresh quarantine invalidates any prior reconciliation: the ambiguity
+      // must be re-resolved against the current attempt, never inherited.
+      quarantineResolution: undefined,
+      quarantineEvidence: undefined,
+      quarantineResolvedBy: undefined,
+      quarantineResolvedAt: undefined,
       updatedAt: now,
     });
     await writeAuditEvent(ctx, {
@@ -880,6 +906,191 @@ export const holdForReconciliation = internalMutation({
       metadata: { status: 'QUARANTINED', reason: args.reason, attempt: row.attempt },
     });
     return { jobId: args.jobId, status: 'QUARANTINED' as const };
+  },
+});
+
+// --- quarantine reconciliation (safe recovery, no blind replay) -------------
+//
+// A QUARANTINED job is an AMBIGUOUS delivery: the Hub cannot prove whether the
+// external side effect was applied. `release` deliberately never touches it.
+// Reconciliation is the ONLY exit, and it requires an explicit, evidenced
+// decision from a closed set — there is no "retry anyway" path:
+//
+//   CONFIRMED_DELIVERED     → ACKED        (side effect applied; never replayed)
+//   CONFIRMED_NOT_DELIVERED → READY        (side effect verified absent; re-queued
+//                                           under the normal bounded retry budget)
+//   ABANDONED               → DEAD_LETTERED (operator declines to retry)
+//
+// The resolution is durable on the row (resolution + evidence + resolver +
+// timestamp) so a replay of the same decision is idempotent and a DIFFERENT
+// decision on an already-resolved row is a conflict, never an overwrite.
+//
+// `expectedAttempt` is an optimistic-concurrency guard: the resolver must state
+// the attempt number it observed when the job was quarantined. If the row has
+// moved on, the resolution is rejected as stale rather than applied to a job
+// the operator never inspected.
+
+export const resolveQuarantined = internalMutation({
+  args: {
+    jobId: v.string(),
+    resolution: quarantineResolutionValidator,
+    evidence: v.string(),
+    expectedAttempt: v.number(),
+    actor: v.string(),
+    now: v.optional(v.number()),
+  },
+  returns: v.object({
+    jobId: v.string(),
+    status: jobQueueStatusValidator,
+    resolution: quarantineResolutionValidator,
+    outcome: v.union(v.literal('RESOLVED'), v.literal('EXISTING')),
+  }),
+  handler: async (ctx, args) => {
+    requireNonEmpty(args.jobId, 'jobId');
+    requireNonEmpty(args.actor, 'actor');
+    requireNonEmpty(args.evidence, 'evidence');
+    requireNonNegativeInteger(args.expectedAttempt, 'expectedAttempt');
+    if (args.now !== undefined) requireNonNegativeInteger(args.now, 'now');
+
+    const row = await findByJobId(ctx, args.jobId);
+    if (row === null) fail('NOT_FOUND', 'Job not found.', { jobId: args.jobId });
+
+    // Idempotent replay of the SAME evidenced decision.
+    if (row.quarantineResolution === args.resolution && row.quarantineEvidence === args.evidence) {
+      return {
+        jobId: args.jobId,
+        status: row.status,
+        resolution: args.resolution,
+        outcome: 'EXISTING' as const,
+      };
+    }
+
+    // A different decision on an already-resolved row is a conflict.
+    if (row.quarantineResolution !== undefined) {
+      fail('CONFLICT', 'Quarantined job already resolved with a different outcome.', {
+        jobId: args.jobId,
+      });
+    }
+
+    if (row.status !== 'QUARANTINED') {
+      fail('CONFLICT', 'Only a quarantined job can be reconciled.', {
+        jobId: args.jobId,
+        status: row.status,
+      });
+    }
+
+    if (row.attempt !== args.expectedAttempt) {
+      fail('CONFLICT', 'STALE_QUARANTINE: the job attempt has moved since quarantine.', {
+        jobId: args.jobId,
+        attempt: row.attempt,
+      });
+    }
+
+    const now = authoritativeNow(args.now ?? Date.now());
+    const evidence = args.evidence.slice(0, 512);
+
+    let nextStatus: JobQueueStatus;
+    let nextAttempt = row.attempt;
+    let nextAvailableAt = row.availableAt;
+    let nextReason: string | undefined = row.reason;
+    let completedAt: number | undefined = row.completedAt;
+
+    if (args.resolution === 'CONFIRMED_DELIVERED') {
+      // The side effect was applied. Acknowledge; never replay.
+      nextStatus = 'ACKED';
+      completedAt = now;
+      nextReason = 'quarantine:CONFIRMED_DELIVERED';
+    } else if (args.resolution === 'ABANDONED') {
+      nextStatus = 'DEAD_LETTERED';
+      completedAt = now;
+      nextReason = 'quarantine:ABANDONED';
+    } else {
+      // CONFIRMED_NOT_DELIVERED: the side effect was verified absent, so a
+      // replay is safe — but it still spends the bounded retry budget so a
+      // poison job cannot be re-queued forever.
+      nextAttempt = row.attempt + 1;
+      if (nextAttempt >= row.maxAttempts) {
+        nextStatus = 'DEAD_LETTERED';
+        completedAt = now;
+        nextReason = 'quarantine:retry_budget_exhausted';
+      } else {
+        nextStatus = 'READY';
+        nextAvailableAt = now;
+        nextReason = undefined;
+      }
+    }
+
+    await ctx.db.patch(row._id, {
+      status: nextStatus,
+      attempt: nextAttempt,
+      availableAt: nextAvailableAt,
+      reason: nextReason,
+      ...(completedAt !== undefined ? { completedAt } : {}),
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+      quarantineResolution: args.resolution,
+      quarantineEvidence: evidence,
+      quarantineResolvedBy: args.actor,
+      quarantineResolvedAt: now,
+      updatedAt: now,
+    });
+
+    await writeAuditEvent(ctx, {
+      actor: args.actor,
+      action: 'jobQueue.resolve_quarantine',
+      targetType: 'jobQueue',
+      targetId: args.jobId,
+      outcome: args.resolution === 'ABANDONED' ? 'FAILURE' : 'SUCCESS',
+      metadata: {
+        status: nextStatus,
+        resolution: args.resolution,
+        evidenceRef: evidence,
+        attempt: nextAttempt,
+        tenantId: row.tenantId,
+        environment: row.environment,
+      },
+    });
+
+    if (nextStatus === 'DEAD_LETTERED') await emitDeadLetter(ctx, row);
+
+    return {
+      jobId: args.jobId,
+      status: nextStatus,
+      resolution: args.resolution,
+      outcome: 'RESOLVED' as const,
+    };
+  },
+});
+
+/** List quarantined jobs (bounded), optionally scoped to one partition. */
+export const listQuarantined = internalQuery({
+  args: {
+    tenantId: v.optional(v.string()),
+    environment: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(jobQueueDoc),
+  handler: async (ctx, args) => {
+    if (args.tenantId !== undefined) requireNonEmpty(args.tenantId, 'tenantId');
+    if (args.environment !== undefined) requireNonEmpty(args.environment, 'environment');
+    requireCompletePartition(args.tenantId, args.environment);
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), MAX_SWEEP);
+    const scopedTenant = args.tenantId;
+    const scopedEnvironment = args.environment;
+    return scopedTenant !== undefined && scopedEnvironment !== undefined
+      ? await ctx.db
+          .query('jobQueue')
+          .withIndex('by_tenantId_environment_status_enqueuedAt', (q) =>
+            q
+              .eq('tenantId', scopedTenant)
+              .eq('environment', scopedEnvironment)
+              .eq('status', 'QUARANTINED'),
+          )
+          .take(limit)
+      : await ctx.db
+          .query('jobQueue')
+          .withIndex('by_status_enqueuedAt', (q) => q.eq('status', 'QUARANTINED'))
+          .take(limit);
   },
 });
 
