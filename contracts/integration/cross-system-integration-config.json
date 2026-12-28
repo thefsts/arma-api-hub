@@ -1,15 +1,15 @@
 {
   "contractId": "FSTS-ARMA-API-HUB-CROSS-SYSTEM-INTEGRATION-CONFIG",
   "contractVersion": "1.0.0",
-  "referenceDate": "2026-12-23",
+  "referenceDate": "2026-12-27",
   "recordStatus": "DERIVED_FROM_EXISTING_HUB_CONTRACTS_AND_VERIFIED_UPSTREAM_REFS",
   "authority": "ARMA_API_HUB (Hub side only — no authority over any counterpart system)",
   "description": "Single machine-readable index of the Hub's cross-system integration configuration: the three authoritative counterpart contracts, the identifier conventions, the environment/identity bindings, and the consolidated receiving-side blocker + owner table. This file adds no new endpoint, scope, identity or authority; it only references artifacts that already exist in this repository.",
   "architecturalRule": "PRODUCT -> GOVERNED PRODUCT CLIENT (SDK) -> ARMA API HUB -> COMPLIANCE CORE",
   "reviewedAgainst": {
     "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
-    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
-    "pr10Head": "e9f5cc3f9cc5544d0f8244d77996ee166c3ebd4c",
+    "convergenceCandidate": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
+    "pr10Head": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
     "complianceCoreMain": "71221103e6005f6d6090ebec9efbcfd4cb9b1b3f",
     "complianceCorePinnedRegistry": "c7ac04b2d40624bef1742f819a9f7eee43e3d12c",
     "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
@@ -67,6 +67,23 @@
         "QUALIVANTA-28-RESULT-EXCHANGE",
         "QUALIVANTA-28-INTEGRATION-HEALTH"
       ]
+    },
+    {
+      "system": "REGIVANTA",
+      "contractId": "FSTS-ARMA-API-HUB-REGIVANTA-OPERATIONAL-ACK",
+      "contractVersion": "1.0.0",
+      "path": "contracts/regivanta/regivanta-operational-ack-contract.json",
+      "invocationSurface": "HUB_GOVERNED_INGRESS",
+      "hubGovernedIngressPath": "/v1/dispatch",
+      "httpEndpointsDeclared": false,
+      "declaredHttpPaths": [],
+      "liveInteroperability": "NOT PROVEN",
+      "blockerIds": [
+        "REGIVANTA-AUTH-CONFIRM",
+        "REGIVANTA-ACK-CONTRACT",
+        "REGIVANTA-BRIDGE-PRESERVATION",
+        "REGIVANTA-RECEIPT-KEY"
+      ]
     }
   ],
   "supportingDocuments": {
@@ -76,7 +93,10 @@
     "crossSystemContractReconciliation": "docs/design/phase9-cross-system-interop/CONTRACT-RECONCILIATION.md",
     "convergenceHandoff": "docs/integration/PHASE9-CONVERGENCE-HANDOFF-PR8-TO-PR10.md",
     "qualivantaIntegrationRequirements": "docs/qa/QUALIVANTA-INTEGRATION-REQUIREMENTS.md",
-    "crossSystemHandoff": "docs/integration/CROSS-SYSTEM-INTEGRATION-HANDOFF.md"
+    "crossSystemHandoff": "docs/integration/CROSS-SYSTEM-INTEGRATION-HANDOFF.md",
+    "phase1aPhase1bReconciliation": "docs/integration/PHASE1A-PHASE1B-RECONCILIATION-2026-12-27.md",
+    "phase1bAiHubReuseRecord": "docs/integration/PHASE1B-AI-HUB-REUSE-RECORD.md",
+    "credentialRevocationReceiptVerification": "docs/integration/CREDENTIAL-REVOCATION-RECEIPT-VERIFICATION.md"
   },
   "identifierConventions": {
     "tenantId": {
@@ -265,6 +285,34 @@
       "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
       "status": "BLOCKED",
       "requirement": "Supply an integration-health endpoint/contract for the API Hub <-> QUALIVANTA integration (operational signal, not a compliance claim)."
+    },
+    {
+      "id": "REGIVANTA-AUTH-CONFIRM",
+      "system": "REGIVANTA",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm REGIVANTA-side acceptance of the Hub principal + originatingServiceIdentityId/tenantId audit fields, the signed governed envelope verification, and the approvedOriginatingIdentities binding."
+    },
+    {
+      "id": "REGIVANTA-ACK-CONTRACT",
+      "system": "REGIVANTA",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Publish the REGIVANTA operational-acknowledgement endpoint/schema (base URL, explicit path, environment, apiVersion) and confirm that REGIVANTA — not the API Hub — records the authoritative operational outcome."
+    },
+    {
+      "id": "REGIVANTA-BRIDGE-PRESERVATION",
+      "system": "REGIVANTA",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm that the direct QUALIVANTA-REGIVANTA Assurance Bridge V1 (fts-assurance-bridge/v1) is preserved unchanged and that the API Hub does not sit between QUALIVANTA and REGIVANTA."
+    },
+    {
+      "id": "REGIVANTA-RECEIPT-KEY",
+      "system": "REGIVANTA",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Supply the REGIVANTA acknowledgement receipt issuer id, key id and overlapping rotation procedure (fixtures use synthetic material only)."
     }
   ],
   "whatThisLaneDidNotDo": [
@@ -275,5 +323,5 @@
     "Did not create a competing SDK or a second Core transport.",
     "Did not open a direct cross-system database connection."
   ],
-  "lastReviewed": "2026-12-23"
+  "lastReviewed": "2026-12-27"
 }

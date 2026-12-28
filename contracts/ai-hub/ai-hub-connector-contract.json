@@ -1,7 +1,7 @@
 {
   "contractId": "FSTS-ARMA-API-HUB-AI-HUB-CONNECTOR",
   "contractVersion": "1.0.0",
-  "referenceDate": "2026-12-23",
+  "referenceDate": "2026-12-27",
   "recordStatus": "DERIVED_FROM_EXISTING_HUB_CONTRACTS_AND_VERIFIED_AI_HUB_MAIN",
   "authority": "ARMA_API_HUB",
   "counterpartIssue": "thefsts/fsts-ai-hub#10",
@@ -351,10 +351,46 @@
       ]
     }
   },
-  "lastReviewed": "2026-12-23",
+  "phase1aReconciliation": {
+    "reviewedOn": "2026-12-27",
+    "item": "Phase 1A item 4 — resolve the AI Hub /v1/operations vs /v1/dispatch discrepancy against the latest AI Hub source.",
+    "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+    "aiHubMainUnchanged": true,
+    "newlyVerifiedEvidence": {
+      "apiHubIntegrationDoc": {
+        "path": "docs/integrations/API-HUB.md",
+        "sha": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+        "finding": "Section 8 'Dependencies on the API Hub' explicitly lists 'A stable /v1/operations endpoint' as a dependency. This is the AI Hub's own written expectation that the API Hub exposes /v1/operations, which does NOT exist as a governed Hub invocation route (the Hub's /v1/operations/* routes are authenticated monitoring routes only). The documented dependency therefore cannot be satisfied by the Hub as written and must be reconciled by the AI Hub PM.",
+        "boundaryStatement": "The doc states the AI Hub is a governed CLIENT of the API Hub and holds only credential REFERENCES (never values)."
+      },
+      "integrationGateway": {
+        "path": "services/integration-gateway/src/index.ts",
+        "sha": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+        "finding": "invokeExternalOperation(request, apiHub, complianceHub) resolves policy through the compliance hub and fails closed if policy resolution throws; assertCredentialReferenceOnly({ credentialRef, rawCredential }) rejects any raw credential. This confirms the AI Hub gateway already enforces credential-reference-only and fail-closed policy, consistent with the Hub's governed envelope model."
+      },
+      "serviceIdentityModel": {
+        "path": "packages/security/src/service-identity.ts",
+        "sha": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+        "finding": "ServiceIdentityRecord carries keyId, secretDigest (hex 64, never plaintext), scopes, status active|suspended|disabled, expiresAt, allowedTenantIds, allowedConnectedSystemIds, allowedEnvironments, createdAt, updatedAt, lastUsedAt. verifyServiceIdentityAccess denies unknown/mismatch/no-valid-digest/not-active/expired/tenant/system/environment/scope. registerServiceIdentity rejects plaintext secrets and empty scopes; rotateServiceIdentity rejects plaintext; revokeServiceIdentity sets status disabled (terminal until re-registration). This is a compatible service-identity lifecycle model to the Hub's credential-version lifecycle (PENDING/ACTIVE/RETIRED/REVOKED) but uses different field names (connectedSystemId, allowedConnectedSystemIds, environment vs the Hub's serviceIdentityId, productId, environment enum)."
+      },
+      "connectorAuthModel": {
+        "path": "connectors/api-hub/src/index.ts",
+        "finding": "The AI Hub connector authenticates with a short-lived Bearer service token (getServiceToken()), not a signed governed envelope. The Hub's governed ingress authenticates a signed governed envelope (HMAC-SHA256 over 14 fields, credential resolved by serviceIdentityId). The two authentication models are incompatible and require an owner decision."
+      }
+    },
+    "discrepancyResolution": {
+      "status": "EVIDENCE_RESOLVED_PENDING_OWNER_CONFIRMATION",
+      "summary": "The discrepancy is fully evidenced from AI Hub source at ecec63b3: (1) /v1/service-requests is absent; (2) /v1/operations exists only as an AI-Hub-side client connector with an incompatible schema and Bearer-token auth, and the AI Hub's own docs/integrations/API-HUB.md section 8 lists a stable /v1/operations endpoint as a dependency; (3) /v1/dispatch is the Hub's governed ingress. The Hub cannot satisfy the AI Hub's documented /v1/operations dependency without an owner-confirmed contract, and will not invent one. Resolution remains an AI Hub PM decision (AIHUB-10-CONNECTOR-CONTRACT).",
+      "hubBehaviourUntilResolved": "FAIL_CLOSED",
+      "noEndpointInvented": true
+    },
+    "liveInteroperability": "NOT PROVEN"
+  },
+  "lastReviewed": "2026-12-27",
   "reviewedAgainst": {
     "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
-    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
+    "convergenceCandidate": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
+    "pr10Head": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
     "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953"
   }
 }

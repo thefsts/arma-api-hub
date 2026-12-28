@@ -1,7 +1,7 @@
 {
   "contractId": "FSTS-ARMA-API-HUB-QUALIVANTA-DEVELOPMENT-EVIDENCE-EXCHANGE",
   "contractVersion": "1.0.0",
-  "referenceDate": "2026-12-23",
+  "referenceDate": "2026-12-27",
   "recordStatus": "DERIVED_FROM_EXISTING_HUB_ARTIFACTS",
   "authority": "ARMA_API_HUB (Hub side only)",
   "counterpart": "QUALIVANTA (thefsts/qualivanta#28 — not accessible from this lane)",
@@ -159,10 +159,29 @@
     "Did not duplicate QUALIVANTA QA, evidence verification or certification authority.",
     "Did not activate any product, deploy or spend."
   ],
-  "lastReviewed": "2026-12-23",
+  "counterpartBoundaryReferences": {
+    "note": "Cross-references to counterpart boundary documents that constrain the QUALIVANTA exchange. These are references only; the Hub claims no authority over QUALIVANTA or REGIVANTA.",
+    "aiHubQualivantaBoundary": {
+      "repository": "thefsts/fsts-ai-hub",
+      "sha": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+      "path": "docs/integrations/QUALIVANTA.md",
+      "finding": "The AI Hub's QUALIVANTA boundary doc assigns QUALIVANTA ownership of test plans/runs/defects/evidence/browser matrices/release certification and requires a future QUALIVANTA connector to exchange only validated, tenant-scoped envelopes carrying contract version, organization/tenant/connected-system/environment ids, repository + immutable commit SHA, build/deployment id, tested contract/policy/prompt/model-registry/schema versions, certification outcome (pass|conditional|fail|revoked), evidence manifest references with integrity digests, issued/expiry/revocation timestamps, correlation id, signer key id and signature. QUALIVANTA connector is documented as NOT IMPLEMENTED and NOT CONNECTED. This is consistent with the API Hub's authority split and is recorded as a requirement, not a claim."
+    },
+    "regivantaBridgePreservation": {
+      "repository": "thefsts/regivanta",
+      "sha": null,
+      "path": "docs/FSTS-ASSURANCE-BRIDGE-V1.md / lib/system/assurance-bridge-v1.ts",
+      "contract": "fts-assurance-bridge/v1",
+      "finding": "Per FSTS MASTER PM issue #11, REGIVANTA main e5d4fcc1 preserves the direct QUALIVANTA-REGIVANTA Assurance Bridge V1. The API Hub does not sit between QUALIVANTA and REGIVANTA and does not intercept, proxy or re-route that bridge. The REGIVANTA repository is not accessible from this lane, so this is recorded as a requirement to confirm, not a re-verified claim."
+    }
+  },
+  "lastReviewed": "2026-12-27",
   "reviewedAgainst": {
     "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
-    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
-    "qualivantaMain": null
+    "convergenceCandidate": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
+    "pr10Head": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
+    "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+    "qualivantaMain": null,
+    "regivantaMain": null
   }
 }

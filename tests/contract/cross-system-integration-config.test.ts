@@ -37,6 +37,7 @@ const CONTRACT_PATHS = [
   'contracts/compliance-core/core-invocation-contract.json',
   'contracts/ai-hub/ai-hub-connector-contract.json',
   'contracts/governed-product/synthetic-identities/qualivanta-development.evidence-exchange.json',
+  'contracts/regivanta/regivanta-operational-ack-contract.json',
 ] as const;
 
 describe('cross-system integration config — structure and versioning', () => {
@@ -58,7 +59,7 @@ describe('cross-system integration config — structure and versioning', () => {
 });
 
 describe('cross-system integration config — counterpart contracts', () => {
-  it('references exactly the three counterpart contracts', () => {
+  it('references exactly the four counterpart contracts', () => {
     const paths = (config.counterpartContracts as Json[]).map((c) => c.path).sort();
     expect(paths).toEqual([...CONTRACT_PATHS].sort());
   });

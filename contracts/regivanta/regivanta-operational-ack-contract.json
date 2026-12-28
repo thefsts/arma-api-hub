@@ -1,0 +1,196 @@
+{
+  "contractId": "FSTS-ARMA-API-HUB-REGIVANTA-OPERATIONAL-ACK",
+  "contractVersion": "1.0.0",
+  "referenceDate": "2026-12-27",
+  "recordStatus": "DERIVED_FROM_EXISTING_HUB_ARTIFACTS_AND_PM_RECORD",
+  "authority": "ARMA_API_HUB (Hub side only — no authority over REGIVANTA)",
+  "counterpart": "REGIVANTA (thefsts/regivanta — not accessible from this lane)",
+  "description": "API Hub side of the REGIVANTA authentication and operational-acknowledgement contract. Every Hub-side field is a projection of artifacts that already exist in arma-api-hub: contracts/governed-product/reference-adapters/regivanta.manifest.json, docs/architecture/COST-OWNERSHIP-BOUNDARIES.md, docs/decisions/0004-cost-ownership-and-normalized-events.md, and the shared governed envelope + signed-receipt contracts. This contract invents no endpoint, no path, no scope, no issuer and no key. REGIVANTA owns operational oversight, incidents, risk, drift and financial governance; the API Hub supplies governed operational events and references. Every REGIVANTA-side value that is not observable from this lane is a REQUIREMENT under receivingSideBlockers, not a claim. Per FSTS MASTER PM issue #11, REGIVANTA main e5d4fcc1 preserves the direct QUALIVANTA-REGIVANTA Assurance Bridge V1; the API Hub does not sit between QUALIVANTA and REGIVANTA and does not intercept, proxy or re-route that bridge.",
+  "sourceArtifacts": [
+    "contracts/governed-product/reference-adapters/regivanta.manifest.json",
+    "docs/architecture/COST-OWNERSHIP-BOUNDARIES.md",
+    "docs/decisions/0004-cost-ownership-and-normalized-events.md",
+    "docs/integration/IDENTIFIER-CONVENTIONS.md",
+    "packages/contracts/src/envelopes.ts (serviceRequestEnvelopeSchema, signedReceiptSchema)",
+    "packages/compliance-core-client/src/core-transport.ts (verifySignedReceipt, RECEIPT_ACCEPTANCE_IS_NOT_COMPLETION)"
+  ],
+  "declaredIdentity": {
+    "manifestRef": "contracts/governed-product/reference-adapters/regivanta.manifest.json",
+    "productId": "regivanta",
+    "serviceIdentityId": "svc-regivanta-operations",
+    "supportedEnvironments": ["PREVIEW", "PRODUCTION"],
+    "directCoreAccess": false,
+    "isReferenceAdapter": true,
+    "requiredOperations": ["observation.record", "drift.record", "evidence.record"],
+    "requiredHubScopes": ["compliance.write", "evidence.metadata.write"],
+    "credentialReference": {
+      "required": true,
+      "referenceScheme": "hub-keyid",
+      "rotationExpectation": "ROTATE_ON_SCHEDULE",
+      "secretMaterial": false
+    },
+    "note": "A production reference adapter. Its productId and routingIdentity are declared in the reference manifest above; REGIVANTA's internal tenant/organization identifier conventions are not observable from this lane and are recorded as a requirement to confirm."
+  },
+  "authentication": {
+    "surface": "HUB_GOVERNED_INGRESS",
+    "hubGovernedIngressPath": "/v1/dispatch",
+    "model": "Signed governed envelope (HMAC-SHA256 over 14 signed fields, credential resolved by serviceIdentityId, never a caller-supplied key id).",
+    "credentialReferenceOnly": true,
+    "rawCredentialAccepted": false,
+    "tenantBinding": "The request tenantId must be approved for the originating identity (TENANT_DENIED otherwise). tenantId is opaque and never parsed.",
+    "environmentBinding": "The request environment must equal the endpoint environment (ENVIRONMENT_MISMATCH / ENVIRONMENT_DENIED otherwise). REGIVANTA declares PREVIEW and PRODUCTION only.",
+    "scopeBinding": "deriveHubScope(action) must resolve to exactly one least-privilege Hub scope (compliance.write, evidence.metadata.write); otherwise 400 UNKNOWN_OPERATION.",
+    "failClosed": "503 INGRESS_NOT_CONFIGURED / 503 RECEIPT_SIGNING_NOT_CONFIGURED / 503 DEPENDENCY_UNAVAILABLE when the Hub cannot durably enqueue or sign a receipt. The Hub never accepts unacknowledgeable work.",
+    "receivingSideRequirement": "REGIVANTA must define how it verifies the Hub's service identity and the signed governed envelope before any live integration. Not observable from this lane."
+  },
+  "operationalAcknowledgement": {
+    "direction": "ARMA_API_HUB -> REGIVANTA (governed operational events + references); REGIVANTA -> ARMA_API_HUB (operational acknowledgement receipt)",
+    "transport": {
+      "httpPath": null,
+      "httpPathRule": "No HTTP path, base URL or environment is declared by this contract. A concrete contract must be owner-confirmed by the REGIVANTA PM before the Hub will call it. No default path is assumed and no direct database access is permitted.",
+      "failClosed": true
+    },
+    "acknowledgementReceipt": {
+      "schema": "signedReceiptSchema",
+      "verifier": "verifySignedReceipt (packages/compliance-core-client/src/core-transport.ts)",
+      "requiredFields": [
+        "schemaVersion",
+        "receiptId",
+        "subjectId",
+        "subjectType",
+        "status",
+        "accepted",
+        "receivedBodyHash",
+        "receiptHash",
+        "acceptedAt",
+        "issuer",
+        "signature",
+        "correlation"
+      ],
+      "statuses": ["ACCEPTED", "DUPLICATE", "REJECTED", "DEAD_LETTERED"],
+      "acceptedStatuses": ["ACCEPTED", "DUPLICATE"],
+      "rejectedStatuses": ["REJECTED", "DEAD_LETTERED"],
+      "acceptedIsNotCompleted": true,
+      "acceptedIsNotVerdict": true,
+      "failureReasons": [
+        "RECEIPT_MALFORMED",
+        "RECEIPT_SCHEMA_VERSION_UNSUPPORTED",
+        "RECEIPT_ISSUER_UNTRUSTED",
+        "RECEIPT_KEY_UNTRUSTED",
+        "RECEIPT_REQUEST_BINDING_MISMATCH",
+        "RECEIPT_CORRELATION_MISMATCH",
+        "RECEIPT_BODY_HASH_MISMATCH",
+        "RECEIPT_HASH_MISMATCH",
+        "RECEIPT_SIGNATURE_INVALID",
+        "RECEIPT_STATUS_INCONSISTENT",
+        "RECEIPT_STALE"
+      ],
+      "freshness": { "maxAgeMs": 300000, "futureSkewMs": 30000 },
+      "trustedIssuer": {
+        "value": null,
+        "status": "UNCONFIRMED",
+        "rule": "The REGIVANTA acknowledgement issuer id must be supplied by the REGIVANTA PM. The Hub will not accept an untrusted issuer (RECEIPT_ISSUER_UNTRUSTED)."
+      },
+      "trustedKey": {
+        "value": null,
+        "status": "UNCONFIRMED",
+        "rule": "The REGIVANTA receipt key id and rotation procedure must be supplied by the REGIVANTA PM. Rotation must overlap so an in-flight receipt is never orphaned. The Hub will not accept an untrusted key (RECEIPT_KEY_UNTRUSTED)."
+      },
+      "secretResolution": "Out-of-band only. Never committed, never logged, never carried in an envelope."
+    },
+    "acknowledgementSemantics": {
+      "acknowledgementMeans": "REGIVANTA accepted the operational event/reference for processing and bound it to the request. It does NOT mean the incident was resolved, the drift was remediated, or any compliance/financial verdict was reached.",
+      "completionIsSeparate": "Operational outcome (incident closure, drift remediation, financial posting) is a distinct REGIVANTA-owned signal and is never inferred from an acknowledgement receipt.",
+      "duplicateMeans": "Idempotent replay on idempotencyKey. accepted=true, no second side effect."
+    },
+    "eventClasses": ["observation.record", "drift.record", "evidence.record"],
+    "referencesAndDigestsOnly": true,
+    "rawSensitiveEvidenceAllowed": false,
+    "correlationAndIdempotency": {
+      "correlationField": "correlationId",
+      "causationField": "causationId",
+      "idempotencyField": "idempotencyKey",
+      "rule": "Every operational event carries correlationId (and optional causationId) and an idempotencyKey; the acknowledgement receipt echoes the correlationId and binds requestId and body hash."
+    }
+  },
+  "costAndFinancialBoundary": {
+    "apiHubOwns": ["external API costs", "connector spend", "webhook cost", "vendor charges"],
+    "aiHubOwns": ["AI execution costs", "model/token accounting", "agent/workflow attribution"],
+    "regivantaOwns": [
+      "allocation",
+      "margin",
+      "profitability",
+      "company-wide budgets",
+      "operational oversight",
+      "incidents",
+      "risk",
+      "drift",
+      "financial governance"
+    ],
+    "rule": "The API Hub supplies authoritative external-cost events and references to REGIVANTA; REGIVANTA owns allocation, margin, profitability and company-wide budgets. The Hub never emits a competing financial authority and never re-prices."
+  },
+  "preservedExistingBridge": {
+    "contract": "fts-assurance-bridge/v1",
+    "repository": "thefsts/regivanta",
+    "sha": null,
+    "paths": ["docs/FSTS-ASSURANCE-BRIDGE-V1.md", "lib/system/assurance-bridge-v1.ts"],
+    "statement": "Per FSTS MASTER PM issue #11, REGIVANTA main e5d4fcc1 preserves the direct QUALIVANTA-REGIVANTA Assurance Bridge V1. The API Hub does not sit between QUALIVANTA and REGIVANTA and does not intercept, proxy or re-route that bridge. The REGIVANTA repository is not accessible from this lane, so this is recorded as a requirement to confirm, not a re-verified claim."
+  },
+  "versionCompatibility": {
+    "contractVersion": "1.0.0",
+    "apiVersion": "1.0.0",
+    "supportedApiVersions": ["1.0.0"],
+    "unsupportedVersionCode": "UNSUPPORTED_VERSION",
+    "rule": "A REGIVANTA request or acknowledgement with an unsupported schemaVersion/apiVersion is rejected fail-closed. No silent downgrade."
+  },
+  "honestyInvariants": [
+    "ACCEPTED != COMPLETED",
+    "ACKNOWLEDGED != RESOLVED",
+    "RECEIVED != APPLIED",
+    "PASS != COMPLIANT",
+    "IMPLEMENTED != CERTIFIED",
+    "HEALTHY != COMPLIANT"
+  ],
+  "receivingSideBlockers": [
+    {
+      "id": "REGIVANTA-AUTH-CONFIRM",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Confirm REGIVANTA-side acceptance of the Hub principal + originatingServiceIdentityId/tenantId audit fields, the signed governed envelope verification, and the approvedOriginatingIdentities binding."
+    },
+    {
+      "id": "REGIVANTA-ACK-CONTRACT",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Publish the REGIVANTA operational-acknowledgement endpoint/schema (base URL, explicit path, environment, apiVersion) and confirm that REGIVANTA — not the API Hub — records the authoritative operational outcome."
+    },
+    {
+      "id": "REGIVANTA-BRIDGE-PRESERVATION",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Confirm that the direct QUALIVANTA-REGIVANTA Assurance Bridge V1 (fts-assurance-bridge/v1) is preserved unchanged and that the API Hub does not sit between QUALIVANTA and REGIVANTA. Recorded from PM issue #11 (REGIVANTA main e5d4fcc1); not re-verified from this lane."
+    },
+    {
+      "id": "REGIVANTA-RECEIPT-KEY",
+      "owner": "REGIVANTA PM (thefsts/regivanta — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "Supply the REGIVANTA acknowledgement receipt issuer id, key id and overlapping rotation procedure (fixtures use synthetic material only)."
+    }
+  ],
+  "whatThisLaneDidNotDo": [
+    "Did not invent a REGIVANTA endpoint, path, scope, issuer or key.",
+    "Did not read or write the REGIVANTA database directly.",
+    "Did not intercept, proxy or re-route the QUALIVANTA-REGIVANTA Assurance Bridge V1.",
+    "Did not duplicate REGIVANTA operational, incident, risk, drift or financial-governance authority.",
+    "Did not claim live interoperability, compliance or certification.",
+    "Did not activate any product, deploy or spend."
+  ],
+  "lastReviewed": "2026-12-27",
+  "reviewedAgainst": {
+    "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
+    "pr10Head": "62b8f5d78b6383fb6d54499459de7e7f675ec8f9",
+    "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+    "regivantaMain": null
+  }
+}
