@@ -136,3 +136,26 @@ true in `main.ts`, where the outbox driver runs before the governed worker).
 - It does not claim Chat 1 has agreed to any requirement above.
 - It does not change the fail-closed default: outbound delivery remains
   disabled until separately authorized.
+
+## Implementation status (Chat 3 verification)
+
+Chat 3 re-checked the runtime wiring against this document:
+
+- **Single-flight and graceful drain are implemented.** `createWorkerLoop`
+  (`apps/worker/src/loop.ts`) blocks a new tick while one is in flight and
+  `stop()` resolves only after the in-flight tick settles; `main.ts` wires
+  `SIGINT`/`SIGTERM` to `loop.stop()`. This satisfies the re-entrancy and drain
+  parts of R1/R2 for a single instance.
+- **Outbox tick is independent of governed dispatch.** `main.ts` runs
+  `outboxDriver.runOnce(now)` before the governed worker on every tick, and a
+  dispatch failure is caught by `onTickError` without stopping the outbox drain
+  (R7).
+- **Lease fencing and bounded budgets are enforced server-side** and covered by
+  tests (`tests/convex/operational-outbox-fencing.test.ts`,
+  `tests/convex/operational-outbox.test.ts`).
+
+Still owned by Chat 1 and **not** implemented by Chat 3 (unchanged from the
+requirements above): an outbox-specific cadence with jitter (R1), a
+multi-instance lease-owner identity scheme (R2), a scheduler-owned purge
+invocation (R5), and confirmation of any scheduler-driven quarantine
+reconciliation (R3). Chat 3 does not assume any of these are agreed.

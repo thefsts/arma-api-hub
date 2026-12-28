@@ -84,6 +84,21 @@ ENQUEUE ──► PENDING ──claim──► IN_FLIGHT ──attempt──► 
   `NOT_FOUND`; an environment mismatch returns `CONFLICT`.
 - `replayDigest` is a SHA-256 over the canonical acknowledgement content so a
   replay can be compared without trusting the caller.
+- **Server-side signature verification.** The `/operations/outbox/ack` route
+  verifies a detached `HMAC-SHA256` signature over the acknowledgement identity
+  (the same seven fields that produce `replayDigest`) before recording the ack.
+  The signed string is `operational-ack:v1:<replayDigest>`. Verification fails
+  closed with distinct error codes: `ACK_NO_KEYRING`, `ACK_MALFORMED`,
+  `ACK_UNSUPPORTED_ALGORITHM`, `ACK_UNKNOWN_KEY_ID`, `ACK_INVALID_SIGNATURE`
+  (all `401`). A rejected ack leaves the entry `DELIVERED`.
+- **Key rotation.** The server keyring holds a current key
+  (`ARMA_OUTBOX_ACK_KEY_ID` / `ARMA_OUTBOX_ACK_SIGNING_KEY`) and an optional
+  previous key (`ARMA_OUTBOX_ACK_PREVIOUS_KEY_ID` /
+  `ARMA_OUTBOX_ACK_PREVIOUS_SIGNING_KEY`). During rotation the new key becomes
+  current, the old key stays as previous until the worker is redeployed with the
+  new key, then the previous key is cleared. The worker's
+  `API_HUB_DEV_OUTBOX_ACK_KEY_ID` / `API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY` must
+  equal the server's current key.
 
 ## Storage (Convex)
 
@@ -175,6 +190,13 @@ worker tick
   (`derivedId('att', ...)`), so the attempt row is idempotent.
 - **Ambiguous outcomes are `UNCERTAIN`**, never terminal. A thrown transport
   error is recorded as `UNCERTAIN` with `DELIVERY_TRANSPORT_ERROR`.
+- **UNCERTAIN retries are gated on receiver idempotency.** Retrying an UNCERTAIN
+  delivery is only safe if the receiver deduplicates on `idempotencyKey`. The
+  driver fails closed: unless
+  `API_HUB_DEV_OUTBOX_RECEIVER_IDEMPOTENCY_CONFIRMED=true`, an UNCERTAIN outcome
+  is recorded with `retryBlocked: true` and the entry moves to `FAILED`
+  (terminal), never retried. The attempt row keeps `outcome: UNCERTAIN` so the
+  operational outcome stays accurate.
 - **Signed acknowledgement is verified before it is recorded.** A forged,
   tampered, wrong-key or malformed-signature ack is rejected and the entry
   stays `DELIVERED` (delivered-but-unacknowledged); it is never falsely marked
@@ -197,6 +219,11 @@ worker tick
 | `API_HUB_DEV_OUTBOX_DELIVERY_ENDPOINT` | Receiving-system ingestion endpoint (no default) |
 | `API_HUB_DEV_OUTBOX_DELIVERY_AUTH_TOKEN` | Bearer token for the receiving endpoint (secret) |
 | `API_HUB_DEV_OUTBOX_TARGET_SYSTEM` | Stable receiver identity (default `REGIVANTA`) |
+| `API_HUB_DEV_OUTBOX_RECEIVER_IDEMPOTENCY_CONFIRMED` | Fail-closed gate: when `false` (default) an UNCERTAIN delivery is not retried |
+| `ARMA_OUTBOX_ACK_KEY_ID` | Server-side current ack verification key id (default `hub-outbox-ack-v1`) |
+| `ARMA_OUTBOX_ACK_SIGNING_KEY` | Server-side current ack verification HMAC key (secret) |
+| `ARMA_OUTBOX_ACK_PREVIOUS_KEY_ID` | Server-side previous ack key id (rotation window only) |
+| `ARMA_OUTBOX_ACK_PREVIOUS_SIGNING_KEY` | Server-side previous ack HMAC key (secret, rotation only) |
 | `API_HUB_DEV_NOTIFICATION_TRANSPORT_ENABLED` | Master switch for notification send |
 | `API_HUB_DEV_NOTIFICATION_ENDPOINT` | Provider send endpoint (no default) |
 | `API_HUB_DEV_NOTIFICATION_AUTH_TOKEN` | Provider credential (secret) |
@@ -268,16 +295,19 @@ requires an explicit resolution decision:
 
 - **No recovery for delivered-but-unacknowledged entries.** Claims cover only
   `PENDING` and expired `IN_FLIGHT` rows.
-- **No server-side signature check.** The worker driver verifies the HMAC;
-  `/operations/outbox/ack` trusts any holder of the operations token.
-- **No notification is sent by any runtime path.** The transport is loaded by
-  the worker but nothing calls it.
 - **No live outbound HTTP delivery is active.** The driver is tested against a
   fake boundary and the outbox routes against the Convex test store; the two
   have not been run together against a live deployment. No receiving endpoint is
   confirmed and `thefsts/regivanta` issue #22 is unreachable with the API Hub
   delivery token. `API_HUB_DEV_OUTBOX_ENABLED` stays `false` until an endpoint
   and credential are authorized.
+- **No notification is originated by any Hub runtime path.** The outbound
+  transport and its single call site `dispatchNotification` are complete and
+  fail-closed (disabled by default; a disabled transport performs no network
+  call) and unit tested (`tests/unit/notification-transport.test.ts`). The Hub
+  does not originate notifications — products do — so nothing in the worker
+  tick calls it yet. The Resend webhook receiver (ownership registration,
+  orphan-event reconciliation, duplicate handling) is separately verified.
 - **No REGIVANTA-side acknowledgement producer exists yet.** API Hub verifies
   and records a signed ack; producing that ack is REGIVANTA's half of the
   contract (see `docs/integrations/REGIVANTA-OBSERVATION-ACK-CONTRACT.md`).

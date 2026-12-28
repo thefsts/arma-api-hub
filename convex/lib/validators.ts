@@ -632,6 +632,9 @@ export const deliveryAttemptInputValidator = v.object({
   leaseOwner: v.string(),
   startedAt: v.number(),
   finishedAt: v.number(),
+  // When true, an UNCERTAIN outcome is not retried: the entry is failed
+  // closed because the receiver's idempotency has not been confirmed.
+  retryBlocked: v.optional(v.boolean()),
 });
 
 /** Input for acknowledging one operational export. */

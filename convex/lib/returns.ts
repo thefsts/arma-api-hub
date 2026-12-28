@@ -847,6 +847,7 @@ export const operationalOutboxAttemptDoc = v.object({
   attemptNumber: v.number(),
   outcome: deliveryAttemptOutcomeValidator,
   errorCode: v.optional(v.string()),
+  retryBlocked: v.optional(v.boolean()),
   leaseOwner: v.optional(v.string()),
   startedAt: v.number(),
   finishedAt: v.number(),

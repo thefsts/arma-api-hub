@@ -575,6 +575,7 @@ export default defineSchema({
     .index('by_pricingVersionId', ['pricingVersionId'])
     .index('by_correlationId', ['correlationId'])
     .index('by_causationId', ['causationId'])
+    .index('by_billingPeriod', ['billingPeriod'])
     .index('by_vendorId_billingPeriod', ['vendorId', 'billingPeriod'])
     .index('by_connectorId_billingPeriod', ['connectorId', 'billingPeriod'])
     .index('by_systemId_billingPeriod', ['systemId', 'billingPeriod'])
@@ -1113,6 +1114,7 @@ export default defineSchema({
     attemptNumber: v.number(),
     outcome: deliveryAttemptOutcomeValidator,
     errorCode: v.optional(v.string()),
+    retryBlocked: v.optional(v.boolean()),
     leaseOwner: v.optional(v.string()),
     startedAt: v.number(),
     finishedAt: v.number(),

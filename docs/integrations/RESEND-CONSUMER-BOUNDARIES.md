@@ -22,9 +22,12 @@ ownership, deduplication and per-product contracts.
 | `email.complained` | complained | FAILED |
 | `email.failed` | failed | FAILED |
 
-The mapping lives in `packages/observability/src/notification.ts`. It is unit
-tested but the receiver does not call it, and no runtime path sends a
-notification. Stored webhook events keep their original event type.
+The mapping lives in `packages/observability/src/notification.ts` and is
+unit tested, along with the outbound transport and its acknowledgement helper
+(`tests/unit/notification-transport.test.ts`). The receiver does not call the
+mapping; stored webhook events keep their original event type. The outbound
+transport is complete and fail-closed (disabled by default) but no Hub runtime
+path originates a notification yet.
 
 ## Reconciliation
 

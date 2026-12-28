@@ -223,6 +223,12 @@ export const configSchema = z.object({
   API_HUB_DEV_OUTBOX_DELIVERY_AUTH_TOKEN: z.string().optional(),
   /** Stable identity of the receiving system (e.g. REGIVANTA). */
   API_HUB_DEV_OUTBOX_TARGET_SYSTEM: z.string().default('REGIVANTA'),
+  /**
+   * Whether the receiver's durable idempotency on `idempotencyKey` has been
+   * confirmed. Fail closed: false (the default) means an UNCERTAIN delivery is
+   * NOT retried; it fails closed instead of risking a double-apply.
+   */
+  API_HUB_DEV_OUTBOX_RECEIVER_IDEMPOTENCY_CONFIRMED: booleanFlag(false),
 
   // -------------------------------------------------------------------------
   // Outbound notification transport (Phase 9, Chat 3).

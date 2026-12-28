@@ -117,6 +117,12 @@ export interface OutboxDriverDeps {
   readonly limit?: number;
   /** Shared HMAC key used to verify receiver acknowledgement signatures. */
   readonly ackSigningKey?: string;
+  /**
+   * Whether the receiver's durable idempotency on `idempotencyKey` has been
+   * confirmed. Fail closed: when false (the default), an UNCERTAIN delivery is
+   * NOT retried — retrying could double-apply — and the entry is failed closed.
+   */
+  readonly receiverIdempotencyConfirmed?: boolean;
   /** When false the driver is a no-op (fail closed). Defaults to true. */
   readonly enabled?: boolean;
   /** Bounded observability hook (no secrets, no payloads). */
@@ -212,6 +218,11 @@ export function createOutboxDriver(deps: OutboxDriverDeps): OutboxDriver {
 
         const finishedAt = deps.clock();
 
+        // Fail closed: an UNCERTAIN outcome is only retried when the receiver's
+        // idempotency is confirmed. Otherwise the entry is failed closed.
+        const retryBlocked =
+          receipt.outcome === 'UNCERTAIN' && deps.receiverIdempotencyConfirmed !== true;
+
         let attemptResult;
         try {
           attemptResult = await deps.boundary.recordAttempt({
@@ -220,6 +231,7 @@ export function createOutboxDriver(deps: OutboxDriverDeps): OutboxDriver {
             attemptNumber,
             outcome: receipt.outcome,
             ...(receipt.errorCode !== undefined ? { errorCode: receipt.errorCode } : {}),
+            ...(retryBlocked ? { retryBlocked: true } : {}),
             leaseOwner: deps.leaseOwner,
             startedAt,
             finishedAt,
@@ -239,7 +251,7 @@ export function createOutboxDriver(deps: OutboxDriverDeps): OutboxDriver {
         }
 
         if (receipt.outcome === 'DELIVERED') delivered += 1;
-        else if (receipt.outcome === 'TERMINAL_FAILURE') failed += 1;
+        else if (receipt.outcome === 'TERMINAL_FAILURE' || retryBlocked) failed += 1;
         else if (attemptResult.terminal) abandoned += 1;
         else retried += 1;
 
@@ -251,6 +263,17 @@ export function createOutboxDriver(deps: OutboxDriverDeps): OutboxDriver {
             attempts: attemptResult.attempts,
             outcome: receipt.outcome,
             ...(receipt.errorCode !== undefined ? { errorCode: receipt.errorCode } : {}),
+          });
+          continue;
+        }
+        if (retryBlocked) {
+          emit({
+            type: 'outbox.terminal_failure',
+            outboxId: entry.outboxId,
+            exportId: entry.exportId,
+            attempts: attemptResult.attempts,
+            outcome: receipt.outcome,
+            errorCode: 'UNCERTAIN_RETRY_BLOCKED_RECEIVER_IDEMPOTENCY_UNCONFIRMED',
           });
           continue;
         }
@@ -327,6 +350,7 @@ export function createOutboxDriver(deps: OutboxDriverDeps): OutboxDriver {
             environment: entry.environment,
             correlationId: entry.correlationId,
             replayDigest: ack.signedAck.replayDigest,
+            signature: ack.signedAck.signature,
           });
           if (ackResult.result === 'ACKNOWLEDGED' || ackResult.result === 'ALREADY_ACKNOWLEDGED') {
             acknowledged += 1;

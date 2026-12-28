@@ -48,8 +48,21 @@ outbox. Six export types are defined in `REGIVANTA_EXPORT_SCHEMAS`
 
 `KILL_SWITCH_RELEASED`, `VENDOR_SHUTDOWN_RELEASED`, `INCIDENT_OPENED`,
 `INCIDENT_RESOLVED` and `RECONCILIATION_RESOLVED` are recorded but are not in
-the `alertKind` enum, so they are not exported as alerts. Of the six export
-types, only the alert has a server-side producer today.
+the `alertKind` enum, so they are not exported as alerts. All six export types
+now have server-side producers wired into their detection points:
+
+| Export type | Producer |
+| --- | --- |
+| `apiHub.operationalAlertRaised` | `enqueueAlertExport` (operational event emission) |
+| `apiHub.systemHealthReported` | `recordComponentHealth` (component aggregate state change) |
+| `apiHub.dependencyHealthReported` | `recordDependencyHealth` (dependency snapshot) |
+| `apiHub.operationalIncidentReported` | `openIncident` / `setIncidentStatus` (connector incident lifecycle) |
+| `apiHub.serviceAvailabilityReported` | `computeSloWindow` (SLO window, single-environment scope) |
+| `apiHub.costAttributionProvided` | `enqueueCostAttributionExport` (per billing period, content-derived dedupe) |
+
+Each producer builds a strict-schema-valid payload, canonical-JSON digests it,
+stamps `complianceClaim: 'NONE'` / `certificationClaim: 'NONE'`, and dedupes on
+a deterministic `idempotencyKey`.
 
 The set is closed: an unknown kind is rejected (`409` at `/operations/events`).
 An observation is a **transport record**, not an incident. `INCIDENT_OPENED`
@@ -154,6 +167,16 @@ The outbox driver verifies the signature **before** recording the ack:
    and the entry stays `DELIVERED` — delivered but unacknowledged. It is never
    falsely marked `ACKNOWLEDGED`.
 
+The server route `/operations/outbox/ack` independently verifies the same
+signature before recording the ack, so a caller cannot bypass the worker check.
+It reads a rotating keyring: current (`ARMA_OUTBOX_ACK_KEY_ID` /
+`ARMA_OUTBOX_ACK_SIGNING_KEY`) plus optional previous
+(`ARMA_OUTBOX_ACK_PREVIOUS_KEY_ID` / `ARMA_OUTBOX_ACK_PREVIOUS_SIGNING_KEY`).
+A missing keyring, malformed signature, unsupported algorithm, unknown key id or
+invalid signature is rejected with `401` and distinct error codes
+(`ACK_NO_KEYRING`, `ACK_MALFORMED`, `ACK_UNSUPPORTED_ALGORITHM`,
+`ACK_UNKNOWN_KEY_ID`, `ACK_INVALID_SIGNATURE`).
+
 ### 2.5 Replay handling
 
 - Same `idempotencyKey` + `ackReference` + `acknowledgedBy` → replay-safe; the
@@ -169,12 +192,19 @@ The outbox driver verifies the signature **before** recording the ack:
    issued to API Hub. No endpoint is confirmed today; outbound delivery stays
    disabled.
 2. **Deduplication on `idempotencyKey`** so retries and `UNCERTAIN` re-deliveries
-   do not create a second effect.
+   do not create a second effect. API Hub gates UNCERTAIN retries on this:
+   until it is verified, `API_HUB_DEV_OUTBOX_RECEIVER_IDEMPOTENCY_CONFIRMED`
+   stays `false` and an UNCERTAIN delivery fails closed instead of retrying.
 3. **A signed acknowledgement producer** using the `HMAC-SHA256` scheme above
    and a shared key distributed out-of-band. API Hub verifies; REGIVANTA signs.
 4. **Key rotation agreement** — `keyId` is carried in the signature so a
-   rotation can be staged; the shared key is `API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY`
-   on the API Hub side.
+   rotation can be staged. The worker signs with
+   `API_HUB_DEV_OUTBOX_ACK_KEY_ID` / `API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY`; the
+   server verifies against a current+previous keyring
+   (`ARMA_OUTBOX_ACK_KEY_ID` / `ARMA_OUTBOX_ACK_SIGNING_KEY` and
+   `ARMA_OUTBOX_ACK_PREVIOUS_KEY_ID` / `ARMA_OUTBOX_ACK_PREVIOUS_SIGNING_KEY`).
+   Rotation: publish the new key as current on the server, redeploy the worker
+   with the new key, then clear the previous key.
 5. **Cost-event deduplication** keyed on `costEventId` so a retried
    `apiHub.costAttributionProvided` never double-counts.
 
@@ -190,6 +220,7 @@ The outbox driver verifies the signature **before** recording the ack:
 | Durable ack replay safety | Verified — Convex tested (`ALREADY_ACKNOWLEDGED`, `CONFLICT`) |
 | REGIVANTA ingestion endpoint | **Not verified — does not exist yet** |
 | REGIVANTA ack producer | **Not verified — does not exist yet** |
+| Server-side signature verification + keyring | Verified — Convex tested (current key, previous key, unknown key id, tampered field, unsigned, no keyring) |
 | Shared ack signing key distribution | **Not done — requires owner authorization** |
 
 ## 5. Non-goals

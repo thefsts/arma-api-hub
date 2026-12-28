@@ -40,7 +40,13 @@ import {
   requireTenantScope,
 } from './lib/authz';
 import { fail } from './lib/errors';
-import { emitOperationalEvent, enqueueAlertExport } from './lib/operationalEmit';
+import {
+  emitDependencyHealthExport,
+  emitOperationalEvent,
+  emitServiceAvailabilityExport,
+  emitSystemHealthExport,
+  enqueueAlertExport,
+} from './lib/operationalEmit';
 import {
   componentHealthSnapshotDoc,
   dependencyHealthSnapshotDoc,
@@ -370,6 +376,28 @@ export const recordDependencyHealth = internalMutation({
         subjectRef: args.snapshot.dependencyId,
       });
     }
+    // Phase 1A: emit the REGIVANTA dependency-health export from the latest
+    // snapshot per dependency in this environment. CORE dependencies are
+    // mandatory; everything else is optional.
+    const dependencyRows = await ctx.db
+      .query('dependencyHealthSnapshots')
+      .withIndex('by_environment_observedAt', (q) => q.eq('environment', args.snapshot.environment))
+      .order('desc')
+      .take(200);
+    const latestDependencies = new Map<string, (typeof dependencyRows)[number]>();
+    for (const row of dependencyRows) {
+      if (!latestDependencies.has(row.dependencyId)) latestDependencies.set(row.dependencyId, row);
+    }
+    await emitDependencyHealthExport(ctx, {
+      environment: args.snapshot.environment,
+      dedupeKey: `dependency:${args.snapshot.snapshotId}`,
+      dependencies: [...latestDependencies.values()].map((row) => ({
+        componentId: row.dependencyId,
+        mandatory: row.dependencyType === 'CORE',
+        state: row.state,
+        observedAt: row.observedAt,
+      })),
+    });
     return args.snapshot.snapshotId;
   },
 });
@@ -398,6 +426,29 @@ export const computeSloWindow = internalMutation({
       });
     }
     await ctx.db.insert('sloWindows', { ...args.window, createdAt: Date.now() });
+    // Phase 1A: emit the REGIVANTA service-availability export for this window.
+    // The state is DERIVED from the computed ratio, never asserted by a caller.
+    const ratio = Math.min(1, Math.max(0, args.window.availabilityRatio));
+    const state = ratio >= 0.999 ? 'AVAILABLE' : ratio >= 0.99 ? 'DEGRADED' : 'UNAVAILABLE';
+    const requests = Math.max(0, Math.trunc(args.window.totalRequests));
+    const failures = Math.min(requests, Math.round(requests * (1 - ratio)));
+    // An SLO window is not environment-scoped, so the export is only emitted
+    // when the caller is bound to exactly one environment. Ambiguous scope
+    // writes nothing rather than guessing.
+    const environments = [...authz.environments];
+    const environment = environments.length === 1 ? environments[0] : undefined;
+    if (environment !== undefined) {
+      await emitServiceAvailabilityExport(ctx, {
+        environment,
+        dedupeKey: `slo:${args.window.windowId}`,
+        windowStart: args.window.windowStart,
+        windowEnd: args.window.windowEnd,
+        state,
+        requests,
+        failures,
+        availabilityRatio: ratio,
+      });
+    }
     return args.window.windowId;
   },
 });
@@ -735,14 +786,37 @@ export const recordComponentHealth = internalMutation({
         snapshotId: args.snapshot.snapshotId,
       });
     }
-    await ctx.db.insert('componentHealthSnapshots', { ...args.snapshot });
     const { state, componentKind, componentId, environment, snapshotId } = args.snapshot;
+    const now = Date.now();
+    const before = await latestComponentAggregate(
+      ctx,
+      environment,
+      now,
+      DEFAULT_COMPONENT_FRESHNESS_MS,
+    );
+    await ctx.db.insert('componentHealthSnapshots', { ...args.snapshot });
     if (state === 'UNAVAILABLE' || state === 'DEGRADED') {
       await emitOperationalEvent(ctx, {
         eventKind: componentKind === 'CONNECTOR' ? 'CONNECTOR_FAILURE' : 'SERVICE_DEGRADED',
         dedupeKey: `component:${snapshotId}`,
         environment,
         subjectRef: componentId,
+      });
+    }
+    // Phase 1A: emit a system-health export only when the derived aggregate
+    // state CHANGES. The state is derived from the snapshots, never asserted.
+    const after = await latestComponentAggregate(
+      ctx,
+      environment,
+      now,
+      DEFAULT_COMPONENT_FRESHNESS_MS,
+    );
+    if (after.state !== before.state) {
+      await emitSystemHealthExport(ctx, {
+        environment,
+        dedupeKey: `system:${environment}:${before.state}->${after.state}:${snapshotId}`,
+        state: after.state,
+        reasons: after.reasons,
       });
     }
     return args.snapshot.snapshotId;
@@ -789,6 +863,37 @@ function deriveComponentAggregate(
     return { state: 'DEGRADED', reasons: ['COMPONENT_DEGRADED'] };
   }
   return { state: 'AVAILABLE', reasons: ['ALL_COMPONENTS_AVAILABLE'] };
+}
+
+/** Derive the aggregate component state from the latest snapshot per component. */
+async function latestComponentAggregate(
+  ctx: MutationCtx,
+  environment: string,
+  now: number,
+  freshnessWindowMs: number,
+): Promise<{ state: 'AVAILABLE' | 'DEGRADED' | 'UNAVAILABLE' | 'UNKNOWN'; reasons: string[] }> {
+  const rows = await ctx.db
+    .query('componentHealthSnapshots')
+    .withIndex('by_environment_observedAt', (q) =>
+      q.eq('environment', environment as 'DEVELOPMENT'),
+    )
+    .order('desc')
+    .take(200);
+  const latest = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    if (!latest.has(row.componentId)) latest.set(row.componentId, row);
+  }
+  return deriveComponentAggregate(
+    [...latest.values()].map((row) => ({
+      componentId: row.componentId,
+      componentKind: row.componentKind,
+      mandatory: row.mandatory,
+      state: row.state,
+      observedAt: row.observedAt,
+    })),
+    now,
+    freshnessWindowMs,
+  );
 }
 
 /**
@@ -1076,6 +1181,7 @@ function outboxNextState(input: {
   attempts: number;
   maxAttempts: number;
   outcome: string;
+  retryBlocked?: boolean | undefined;
   nowMs: number;
 }): { status: string; attempts: number; nextAttemptAt?: number; terminal: boolean } {
   if ((OUTBOX_TERMINAL_STATUSES as readonly string[]).includes(input.status)) {
@@ -1087,6 +1193,11 @@ function outboxNextState(input: {
     return { status: 'DELIVERED', attempts, terminal: false };
   }
   if (input.outcome === 'TERMINAL_FAILURE') {
+    return { status: 'FAILED', attempts, terminal: true };
+  }
+  // An UNCERTAIN outcome is only retried when the receiver's idempotency is
+  // confirmed. Otherwise it fails closed: retrying could double-apply.
+  if (input.outcome === 'UNCERTAIN' && input.retryBlocked === true) {
     return { status: 'FAILED', attempts, terminal: true };
   }
   if (attempts >= maxAttempts) {
@@ -1414,6 +1525,7 @@ async function recordOperationalDeliveryAttemptCore(
     attempts: row.attempts,
     maxAttempts: row.maxAttempts,
     outcome: attempt.outcome,
+    ...(attempt.retryBlocked !== undefined ? { retryBlocked: attempt.retryBlocked } : {}),
     nowMs: now,
   });
 
@@ -1424,6 +1536,7 @@ async function recordOperationalDeliveryAttemptCore(
     attemptNumber: attempt.attemptNumber,
     outcome: attempt.outcome,
     ...(attempt.errorCode !== undefined ? { errorCode: attempt.errorCode } : {}),
+    ...(attempt.retryBlocked !== undefined ? { retryBlocked: attempt.retryBlocked } : {}),
     leaseOwner: attempt.leaseOwner,
     startedAt: attempt.startedAt,
     finishedAt: attempt.finishedAt,

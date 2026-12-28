@@ -89,6 +89,8 @@ export interface OutboxAttemptRequest {
   readonly attemptNumber: number;
   readonly outcome: DeliveryAttemptOutcome;
   readonly errorCode?: string;
+  /** When true, an UNCERTAIN outcome fails closed instead of retrying. */
+  readonly retryBlocked?: boolean;
   readonly leaseOwner: string;
   readonly startedAt: number;
   readonly finishedAt: number;
@@ -111,6 +113,12 @@ export interface OutboxAckRequest {
   readonly environment: OutboxEnvironment;
   readonly correlationId: string;
   readonly replayDigest: string;
+  /** Detached HMAC-SHA256 signature over the ack identity fields. */
+  readonly signature?: {
+    readonly algorithm: string;
+    readonly keyId: string;
+    readonly value: string;
+  };
 }
 
 export interface OutboxAckResult {

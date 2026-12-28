@@ -168,6 +168,24 @@ export function loadNotificationTransport(config: ApiHubConfig): NotificationTra
 }
 
 /**
+ * Single runtime call site for sending a notification through a transport.
+ *
+ * Fail closed: a disabled transport performs no network call and returns
+ * `DISABLED`. This is the only function a runtime path should call to send a
+ * notification, so the disabled-by-default gate cannot be bypassed by calling
+ * `send` directly on a transport that reports `enabled === false`.
+ */
+export async function dispatchNotification(
+  transport: NotificationTransport,
+  message: NotificationMessage,
+): Promise<NotificationSendResult> {
+  if (!transport.enabled) {
+    return { status: 'DISABLED', errorCode: 'NOTIFICATION_TRANSPORT_DISABLED' };
+  }
+  return transport.send(message);
+}
+
+/**
  * The notification delivery acknowledgement derived from a provider event.
  *
  * `email.delivered` is the ONLY event that acknowledges delivery. A delayed

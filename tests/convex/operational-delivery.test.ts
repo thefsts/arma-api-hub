@@ -13,6 +13,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { signOperationalAck } from '@arma/observability';
 import { internal } from '../../convex/_generated/api.js';
 import { setup, type TestConvex } from '../convex/helpers.js';
 
@@ -26,6 +27,11 @@ process.env.ARMA_ROUTING_GATE_AUTH_TOKEN = GATE_TOKEN;
 process.env.ARMA_QUEUE_ACTOR = 'service:api-hub-worker';
 process.env.ARMA_OPERATIONS_ACTOR = 'service:api-hub-api';
 process.env.ARMA_OUTBOX_ACTOR = 'service:api-hub-outbox';
+// Signed acknowledgement keyring (Phase 1A). Synthetic test key, never a real one.
+const ACK_SIGNING_KEY = 'synthetic-ack-signing-key-0004';
+const ACK_KEY_ID = 'hub-outbox-ack-v1';
+process.env.ARMA_OUTBOX_ACK_SIGNING_KEY = ACK_SIGNING_KEY;
+process.env.ARMA_OUTBOX_ACK_KEY_ID = ACK_KEY_ID;
 
 const TENANT_A = 'SYNTH-TENANT-A';
 const TENANT_B = 'SYNTH-TENANT-B';
@@ -570,19 +576,24 @@ describe('outbox HTTP boundary — durable round trip', () => {
     expect(attempt.status).toBe(200);
     expect(attempt.body['status']).toBe('DELIVERED');
 
+    const ackInput = {
+      exportId: String(entry['exportId']),
+      idempotencyKey: String(entry['idempotencyKey']),
+      acknowledgedBy: 'regivanta:ingest',
+      ackReference: 'ack_ref_001',
+      acknowledgedAt: NOW + 60,
+      environment: ENV,
+      correlationId: String(entry['correlationId']),
+    };
+    const signed = signOperationalAck(ackInput, ACK_SIGNING_KEY, ACK_KEY_ID);
     const ack = await post(
       t,
       '/operations/outbox/ack',
       {
         ackId: 'ack_00000001',
-        exportId: entry['exportId'],
-        idempotencyKey: entry['idempotencyKey'],
-        acknowledgedBy: 'regivanta:ingest',
-        ackReference: 'ack_ref_001',
-        acknowledgedAt: NOW + 60,
-        environment: ENV,
-        correlationId: entry['correlationId'],
-        replayDigest: 'c'.repeat(64),
+        ...ackInput,
+        replayDigest: signed.replayDigest,
+        signature: signed.signature,
         now: NOW + 60,
       },
       OPERATIONS_TOKEN,
