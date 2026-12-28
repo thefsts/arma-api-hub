@@ -1,0 +1,42 @@
+{"kind":"candidate","repository":"thefsts/arma-api-hub","commit":"356822c8b81d073ec01d30f400fddd20cea48dd9","pullRequest":10,"parent":"b0920cb8c7ea5576a843d48f56611b82cdff13ef","main":"7b07b89f142d272c72abf4356b58b5ddc6d78e9f","qaLaneHead":"d5cc9c982660b388064bb67614a2f97be51fd2c9"}
+{"kind":"ci","commit":"356822c8b81d073ec01d30f400fddd20cea48dd9","runId":51180183813,"workflow":"CI","conclusion":"success"}
+{"kind":"gate","name":"install","command":"pnpm install --frozen-lockfile","node":"24.13.0","pnpm":"10.34.5","result":"clean"}
+{"kind":"gate","name":"format:check","result":"clean"}
+{"kind":"gate","name":"lint","result":"clean"}
+{"kind":"gate","name":"typecheck","tasks":30,"result":"clean"}
+{"kind":"gate","name":"convex:guardrails","functions":183,"result":"clean"}
+{"kind":"gate","name":"test","filesPassed":77,"filesSkipped":1,"testsPassed":1453,"testsSkipped":4,"result":"pass"}
+{"kind":"gate","name":"build","tasks":19,"result":"success"}
+{"kind":"gate","name":"secret:scan","trackedFiles":475,"result":"clean"}
+{"kind":"gate","name":"deps:check","audit":"No known vulnerabilities found","sbomTotal":320,"sbomThirdParty":301,"sbomWorkspace":19,"result":"clean"}
+{"kind":"gate","name":"convex-tsc","command":"tsc -p convex/tsconfig.json --noEmit","result":"exit 0"}
+{"kind":"gate","name":"pnpm validate","result":"exit 0"}
+{"kind":"gate","name":"convex-bindings","generatedModules":37,"actualModules":38,"excluded":["schema"],"result":"in-sync"}
+{"kind":"suite","name":"tests/regression/chat6-repairs.test.ts","passed":26,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"tests/certification/independent-final-review.test.ts","passed":15,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"certification (durable-queue, security, expanded-security, governance)","passed":174,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"tests/security/admin-authorization-mfa-audit.test.ts","passed":12,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"packages/governed-product-adapters/src/synthetic-identities.test.ts","passed":10,"failed":0,"evidenceClass":"CONTRACT"}
+{"kind":"defect","id":"DQ-01..07","status":"FIXED","verified":true,"evidenceClass":"IN_PROCESS"}
+{"kind":"defect","id":"SEC-01..04","status":"FIXED","verified":true,"evidenceClass":"IN_PROCESS"}
+{"kind":"defect","id":"DEF-001","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"packages/auth/src/index.ts:checkCredential"}
+{"kind":"defect","id":"DEF-002","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"packages/policy/src/admission.ts"}
+{"kind":"defect","id":"DEF-003","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"packages/policy/src/index.ts:evaluatePolicy"}
+{"kind":"defect","id":"DEF-004","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"apps/worker/src/processor.ts"}
+{"kind":"defect","id":"DEF-005","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"apps/worker/src/queue.ts"}
+{"kind":"defect","id":"DEF-006","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"apps/worker/src/loop.ts"}
+{"kind":"defect","id":"DEF-007","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"packages/config/src/index.ts:booleanFlag"}
+{"kind":"defect","id":"DEF-008","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"apps/api/src/replay.ts; apps/api/src/app.ts"}
+{"kind":"defect","id":"DEF-009","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"packages/database/src/index.ts"}
+{"kind":"defect","id":"DEF-010","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"apps/api/src/lifecycle.ts; apps/api/src/server.ts"}
+{"kind":"defect","id":"DEF-011","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS","implementation":"packages/observability/src/index.ts"}
+{"kind":"control","name":"admin-mfa-authorization-audit","verified":true,"evidenceClass":"IN_PROCESS","residualRisk":"MFA enforced only on 3 productOnboardings mutations; other privileged admin mutations use requireGlobal/requireRole without MFA"}
+{"kind":"identity","name":"qualivanta-development","manifest":"contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json","supportedEnvironments":["DEVELOPMENT"],"routingIdentity":"svc-qualivanta-development","productionIsolationPreserved":true}
+{"kind":"skipped","test":"cross-system-compatibility: live QUALIVANTA test-execution/verified-result exchange","evidenceClass":"BLOCKED"}
+{"kind":"skipped","test":"cross-system-compatibility: live QUALIVANTA evidence-manifest/release-verification record exchange","evidenceClass":"BLOCKED"}
+{"kind":"skipped","test":"cross-system-compatibility: live QUALIVANTA GOLD certification issuance","evidenceClass":"BLOCKED"}
+{"kind":"skipped","test":"live-development-e2e","evidenceClass":"NOT EXECUTED"}
+{"kind":"verdict","scope":"source-merge-readiness","verdict":"GO_WITH_RECORDED_RESIDUAL_RISK"}
+{"kind":"verdict","scope":"development-deployment-readiness","verdict":"CONDITIONAL_GO"}
+{"kind":"verdict","scope":"live-interoperability","verdict":"NO_GO_BLOCKED"}
+{"kind":"statement","goldClaimed":false,"liveOperationsExecuted":false,"mergePerformed":false,"deploymentPerformed":false,"author":"Chat 4 (Independent QA)"}

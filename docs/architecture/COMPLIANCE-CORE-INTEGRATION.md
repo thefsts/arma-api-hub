@@ -79,7 +79,7 @@ AUTHORIZED SERVICE
 
 The single authoritative boundary is `runGovernedPipeline`
 (`convex/lib/apiPipeline.ts`), wired by `buildGovernedPorts`
-(`convex/apiService.ts`). Every Phase 7 lane funnels through this one boundary:
+(`convex/apiService.ts`) — both in the **Compliance Core** repository, not this one. Every Phase 7 lane funnels through this one boundary:
 there is no second auth/authz pipeline, no client-authoritative
 tenant/product, no direct product→Convex path, and no API Hub→Core Convex path.
 

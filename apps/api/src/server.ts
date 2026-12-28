@@ -12,12 +12,14 @@ import { buildRuntimeBoundaries } from './runtime.js';
  * boundaries are now composed from explicit configuration (see `runtime.ts`);
  * a missing value still leaves the boundary ABSENT and the app still fails
  * closed — nothing is defaulted, assumed or fabricated.
+ *
+ * DEF-010: SIGINT/SIGTERM now drain the server gracefully via an idempotent
+ * shutdown handler instead of terminating without closing in-flight requests.
  */
 async function main(): Promise<void> {
   const config = loadConfig();
   const boundaries = buildRuntimeBoundaries(config);
   const app = buildApp({ config, ...boundaries });
-  await app.listen({ port: config.API_HUB_API_PORT, host: '0.0.0.0' });
 
   // Graceful, idempotent shutdown: repeated signals close the server exactly
   // once and an in-flight request is allowed to finish.
@@ -27,6 +29,8 @@ async function main(): Promise<void> {
   });
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
+
+  await app.listen({ port: config.API_HUB_API_PORT, host: '0.0.0.0' });
 }
 main().catch((error: unknown) => {
   console.error('api: fatal startup error', error instanceof Error ? error.message : 'unknown');

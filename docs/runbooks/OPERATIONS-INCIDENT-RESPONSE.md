@@ -23,7 +23,7 @@ It complements the specific runbooks:
 | Tenant isolation | tenant scope enforced on every cost/observability read | `tests/cost/backend.test.ts` (SCENARIO 13/14) |
 | Environment isolation | environment bound on every event; cross-environment writes rejected (403) | `tests/e2e/operations-api.test.ts` |
 | Least-privilege access | internal-only Convex functions (0 public) | `pnpm convex:guardrails` |
-| Rate limiting | `convex/rateLimits.ts`, `rateLimitWindows` | `tests/*` |
+| Rate limiting | `convex/costControls.ts` (`rateLimitWindows` table) | `tests/cost/backend.test.ts` |
 | Bounded telemetry ingestion | `MAX_OPERATIONAL_EVENTS` ring buffer; bounded Convex `.take()` | `tests/e2e/operations-api.test.ts`, guardrails |
 | Replay protection | nonce + timestamp + signature; idempotency keys | `tests/*` |
 | Audit events | `writeAuditEvent` on cost controls and exports | `tests/cost/backend.test.ts` (SCENARIO 20) |

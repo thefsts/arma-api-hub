@@ -1,0 +1,21 @@
+repository,visibility,commit_sha,commit_date,last_commit_subject,files_tracked,access_status,notes
+thefsts/arma-api-hub,public,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,2026-12-21,fix(deps): remediate security advisories (#17),256,AVAILABLE,This repo. Control plane. main=39 tables; PR#10 head e9f5cc3 =49 tables + shared Resend receiver. Dev Convex merry-mockingbird-631.
+thefsts/fsts-ai-hub,public,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,2026-12-21,fix(deps): remediate security advisories (#13),166,AVAILABLE,AI governance/orchestration. Provider-neutral model gateway (approved-provider registry). No provider SDK installed.
+thefsts/TAYA,public,9f86e0168b2601ef631afbffc6205d63831e2ba8,2026-09-21,release: promote certified TAYA QA candidate,958,AVAILABLE,TAYA system. Convex+Clerk+Square+Resend+OpenAI(direct)+OPERON CRM API+reviews providers.
+thefsts/TAYA-Website,public,49525e807b5fedd132811c2896d0d15eaef08899,2026-09-09,chore(deploy-proof): website-only marker 4,19,AVAILABLE,MARKETING SITE ONLY. Not the TAYA application.
+thefsts/young-elevated-sports,public,0601ac8d77d905581211a7693c38c26705bd357c,2026-11-12,docs: checkpoint 005 preview pricing and photography report,326,AVAILABLE,Next.js on Vercel. Resend email. UNCONFIRMED candidate for Safe Sports Network.
+thefsts/operon-marketing,public,34a2b969dab6f019ebcacaf4ae3ad9a876c025d0,2026-09-21,Add Cannabis industry and fix pricing selector clipping,83,AVAILABLE,MARKETING SITE ONLY. Not the OPERON CRM application. GA4+PostHog; unused @stripe/stripe-js dep.
+thefsts/arma-partner-api-sandbox,public,75d98130ba26fa44497573eede0dbd3bf887be15,2026-09-09,docs: stop point 11 report - final sandbox certification,132,AVAILABLE,"Reference sandbox. Law Shield + PATCHES partner integration code (HMAC, replay guard, kill switches)."
+thefsts/thefsts.github.io,public,1b049f5ca80879f0d50fc8218abbfc0e6c160ea4,2026-09-08,taya: swap bridge snippet for fixed selector version,5,AVAILABLE,Org site. No control-plane source.
+thefsts/arma-system-360,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Referenced as productId arma-system-360 in API Hub onboarding.
+thefsts/arma-cannabis,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,No repo found. Registry name: ARMA Cannabis Security & Logistics.
+thefsts/lawshield,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Application repo inaccessible; reference code only in arma-partner-api-sandbox.
+thefsts/patches,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Application repo inaccessible; reference code only in arma-partner-api-sandbox.
+thefsts/euphoric-ls,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,No repo found.
+thefsts/safe-sports-network,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,No repo found. Name not reconciled to SafePlay Network or young-elevated-sports.
+thefsts/servexa,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,No repo found. Registry id PortalServexa not reconciled.
+thefsts/qualivanta,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Application repo inaccessible.
+thefsts/regivanta,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Application repo inaccessible.
+thefsts/fsts-compliance-core,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Vendored handoff @ c7ac04b2d40624bef1742f819a9f7eee43e3d12c in API Hub tests.
+thefsts/operon-crm,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,OPERON CRM application repo inaccessible.
+thefsts/arma-lawshield,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,404 per prior reuse assessment.
