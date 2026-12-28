@@ -1,0 +1,9 @@
+rank,opportunity,effort_hours,risk,pilot,status
+1,Reconcile Convex deployments (prod vs dev; plan/seat),2-4,Low,Account reconciliation,Recommended
+2,Adopt Vercel alerts for uptime instead of new UptimeRobot subscription,2-4,Low,Monitoring pilot,Recommended
+3,Credential-reference audit: verify every provider call resolves a key-id never a secret,4-8,Low,Verification pilot,Recommended
+4,Resend connector shadow mode (PR #10 receiver) - verify parity preserve per-site domains,8-16,Low,QUALIVANTA-testable,Recommended
+5,Durable replay guard on /v1/validate (S1),8-16,Medium,Security pilot,Recommended
+6,Per-operator scoped tokens (S2),8-16,Medium,Security pilot,Recommended
+7,Sentry adoption decision (net-new subscription),2-4 (decision),Low,Owner decision - do not request,Owner decision required
+8,Seed apiVendors/vendorPriceVersions from owner billing data,8-16,Low,Enables all cost work,Recommended

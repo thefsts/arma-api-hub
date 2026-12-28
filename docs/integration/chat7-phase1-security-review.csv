@@ -1,0 +1,11 @@
+id,finding,evidence,severity,recommendation
+S1,In-memory replay guard is the default on /v1/validate,arma-api-hub/apps/api/src/app.ts:247,High,Use a durable replay guard for any multi-instance deployment
+S2,Single shared operator token for /v1/operations/*,app.ts:249 (ARMA_OPERATOR_TOKEN),Medium,Per-operator scoped tokens
+S3,TAYA calls OpenAI directly bypassing the AI Hub gateway,TAYA/convex/ai.ts:54; gateway policy line 15,Medium,Route via AI Hub gateway (AI Hub + TAYA lane)
+S4,Non-distributed in-memory rate limiter,young-elevated-sports/lib/rate-limit.ts,Medium,Use costControls.ts quota primitives
+S5,Cloudflare-proxied CNAME broke Clerk TLS,TAYA/docs/client-access-audit.md:214-231,Medium (TAYA),DNS-only (grey cloud) for Clerk CNAME
+S6,No error tracking (Sentry),no dep/code anywhere,Medium,Owner decision - net-new (do not request)
+S7,No uptime monitoring (UptimeRobot),only recommended in TAYA docs,Medium,Use Vercel alerts or owner decision
+S8,Resend shared receiver exists only at PR #10 head not on main,main has no convex/http.ts,Medium,Merge decision belongs to PR #10 owner
+S9,Credential references are key-ids only (good),"schema.ts:761,773; .env.example placeholders only",-,Maintain; never embed secrets
+S10,Convex dev deployment merry-mockingbird-631,docs/planning/PHASE-0-CORRECTION-REPORT.md,Low,Confirm it is dev not production

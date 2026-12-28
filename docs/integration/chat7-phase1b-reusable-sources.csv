@@ -1,0 +1,31 @@
+category,pattern,source_repo,source_path,sha,reuse_verdict,notes
+provider_adapter,Payment-provider adapter registry,TAYA,TAYA/lib/payment-connectors/src/index.ts,9f86e0168b2601ef631afbffc6205d63831e2ba8,REUSE_PATTERN,"CRM_PAYMENT_PROVIDERS, LIVE_PROVIDERS, typed result interfaces"
+provider_adapter,CRM provider registry,TAYA,TAYA/convex/lib/crmProviders.ts,9f86e0168b2601ef631afbffc6205d63831e2ba8,REUSE_PATTERN,"CRM_PROVIDERS, getProvider (base URLs, endpoint map)"
+provider_adapter,Square bounded client,TAYA,TAYA/convex/square.ts,9f86e0168b2601ef631afbffc6205d63831e2ba8,REUSE_PATTERN,"squareFetch, idempotency"
+provider_adapter,Resend adapter,young-elevated-sports,lib/email.ts,0601ac8d77d905581211a7693c38c26705bd357c,REUSE_PATTERN,"new Resend; email connector reference"
+provider_adapter,Partner HMAC envelope,arma-partner-api-sandbox,law-shield/arma/envelope.js + signer.js + receiptVerifier.js,75d98130ba26fa44497573eede0dbd3bf887be15,REUSE_PATTERN,"signed-envelope + receipt verification"
+provider_adapter,AI-Hub connector to API Hub,fsts-ai-hub,connectors/api-hub/src/index.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,"ApiHubConnector, ApiHubTransport, ApiHubConnectorError"
+provider_adapter,AI-Hub connector to Compliance Hub,fsts-ai-hub,connectors/compliance-hub/src/index.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,connector pattern
+auth,Canonical-request HMAC signing,arma-api-hub,packages/crypto/src/index.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,"signCanonicalRequest, verifyCanonicalRequestSignature, computeHmacSha256, timingSafeEqualHex, MAX_CLOCK_SKEW_MS, NONCE_VALIDITY_WINDOW_MS"
+auth,Credential store + revocation,arma-api-hub,packages/auth/src/index.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,"CredentialStore, checkCredential, revokeCredential, CredentialState"
+auth,Signed service request builder,arma-api-hub,packages/sdk/src/index.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,buildSignedServiceRequest
+auth,Policy evaluation,arma-api-hub,packages/policy/src/index.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,"evaluatePolicy, classificationRank, InMemoryPolicyRegistry"
+auth,Tenant/system/environment isolation,fsts-ai-hub,packages/security/src/index.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,"verifyTenant/System/Environment, enforceTenant/System/EnvironmentIsolation, enforceAllowlist, enforceDataClassification, enforceOwnershipBoundary, preventSelfElevation, combineDecisions"
+auth,Service-identity (no IdP),fsts-ai-hub,packages/security/src/service-identity.ts + packages/contracts/src/service-auth.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,provider-neutral service auth; no Clerk
+quota,Rate limit / quota / budget / spending limit / shutdown,arma-api-hub,convex/costControls.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,"consumeRateLimit, allocateQuota, consumeQuota, evaluateSpendingLimit, activateShutdown, isVendorShutdown"
+quota,Retry-waste accounting,arma-api-hub,convex/costOptimization.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,retryWasteRecords insert at line 322
+quota,Pricing versioning + cost compute,fsts-ai-hub,services/cost-optimization/src/pricing.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,"selectPriceVersion, computeCost, canAddPriceVersion, detectBillingMismatch"
+quota,Budget / cache / routing guards,fsts-ai-hub,"services/cost-optimization/src/{budget,cache,routing,guards,attribution,estimate}.ts",ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,cost guard modules
+quota,In-memory fixed-window limiter,young-elevated-sports,lib/rate-limit.ts,0601ac8d77d905581211a7693c38c26705bd357c,DO_NOT_REUSE,non-distributed; use costControls.ts instead
+bounded_http,Bounded HTTP with timeout/abort,TAYA + arma-partner-api-sandbox,TAYA/convex/square.ts + law-shield/lawshield/arma-integration.js:62,9f86e0168b2601ef631afbffc6205d63831e2ba8 / 75d98130ba26fa44497573eede0dbd3bf887be15,REUSE_PATTERN,"squareFetch, AbortSignal.timeout"
+bounded_http,Retry policy (CLEAN-retryable only),arma-partner-api-sandbox,law-shield/arma/retryPolicy.js,75d98130ba26fa44497573eede0dbd3bf887be15,REUSE_PATTERN,"RETRY_SCHEDULE_MS, MAX_RETRY_ATTEMPTS, computeBackoff, canAutoRetry, scheduleRetry; AMBIGUOUS -> reconciliation, never blind re-send"
+bounded_http,Reconciliation on ambiguity,arma-partner-api-sandbox,law-shield/arma/reconciliation.js,75d98130ba26fa44497573eede0dbd3bf887be15,REUSE_PATTERN,"openReconciliation, resolveReconciliation"
+bounded_http,Redaction (minimum-necessary),arma-partner-api-sandbox,law-shield/arma/redaction.js,75d98130ba26fa44497573eede0dbd3bf887be15,REUSE_PATTERN,"MINIMUM_NECESSARY_POLICY, ALWAYS_REDACTED, redactPayload"
+bounded_http,API Hub HTTP surface,arma-api-hub,apps/api/src/app.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,"/v1/health, /v1/validate, /v1/dispatch, /v1/operations/*"
+tests,Security test suite (20 files),arma-api-hub,"tests/security/{signature,idempotency,policy,redaction,role-claims,service-binding,cost-isolation}.test.ts",7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,reusable test harness
+tests,Cost tests,arma-api-hub,"tests/cost/{primitives,contracts,backend}.test.ts",7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,cost test suite
+tests,Contract/envelope tests,arma-api-hub,"tests/contract/{envelope,catalog,registry}.test.ts",7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,contract test suite
+tests,Synthetic fixtures + fixed clock,arma-api-hub,packages/testing/src/index.ts,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,FOUNDATIONAL,"syntheticActiveService, syntheticRevokedService, fixedClock"
+tests,Model-gateway tests,fsts-ai-hub,services/model-gateway/src/model-gateway.test.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,provider-neutral gateway tests
+tests,Isolation tests,fsts-ai-hub,convex/isolation.test.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,tenant isolation
+tests,Connector tests,fsts-ai-hub,connectors/api-hub/src/api-hub.test.ts + connectors/compliance-hub/src/compliance-hub.test.ts,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,FOUNDATIONAL,connector tests
