@@ -117,6 +117,33 @@ mapping is a formal-agreement item for the AI Hub PM
 `contracts/ai-hub/ai-hub-connector-contract.json`). The Hub does not assume the
 mapping.
 
+### 3.1.1 AI Hub service-identity model (verified — `ecec63b3`)
+
+The AI Hub's `packages/security/src/service-identity.ts` defines a
+`ServiceIdentityRecord` that is conceptually compatible with the Hub's
+credential lifecycle but uses different field names:
+
+| AI Hub `ServiceIdentityRecord` field | Meaning | Hub analogue |
+| --- | --- | --- |
+| `keyId` | Identity key reference | `keyId` (opaque reference) |
+| `secretDigest` | Hex-64 digest of the secret (never plaintext) | Hub stores only key refs; never key material |
+| `scopes` | Granted scopes | Hub `hubScopes` / `deriveHubScope(action)` |
+| `status` | `active \| suspended \| disabled` | Hub credential state `PENDING \| ACTIVE \| RETIRED \| REVOKED` |
+| `expiresAt` | Optional epoch-ms expiry | Credential expiry / freshness |
+| `allowedTenantIds` | Allowed tenants | Hub tenant binding (`TENANT_DENIED`) |
+| `allowedConnectedSystemIds` | Allowed connected systems | Hub `serviceIdentityId` / `approvedOriginatingIdentities` |
+| `allowedEnvironments` | Allowed environments | Hub `environment` enum |
+| `createdAt` / `updatedAt` / `lastUsedAt` | Lifecycle timestamps | Credential lifecycle timestamps |
+
+`verifyServiceIdentityAccess` denies unknown identity, key mismatch, invalid
+digest, non-active status, expiry, and any tenant / connected-system /
+environment / scope mismatch — a fail-closed check. `registerServiceIdentity`
+rejects plaintext secrets and empty scopes; `rotateServiceIdentity` rejects
+plaintext; `revokeServiceIdentity` sets status `disabled` (terminal until
+re-registration). This confirms the AI Hub and the Hub share the same
+digest-only, fail-closed identity philosophy; the field names are **not**
+assumed to be a 1:1 mapping and remain an AI Hub PM confirmation item.
+
 ### 3.2 Compliance Core identifier binding
 
 The Hub always authenticates to Core as `endpoint.serviceIdentityId` (the Hub

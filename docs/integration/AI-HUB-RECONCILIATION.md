@@ -5,7 +5,7 @@
 **Coordinate against:** `thefsts/fsts-ai-hub` issue #10 (proposed service-request
 delivery interface)
 
-> **Access status (updated 2026-12-23).** `thefsts/fsts-ai-hub` is readable from
+> **Access status (updated 2026-12-27).** `thefsts/fsts-ai-hub` is readable from
 > this lane via the GitHub API. Its `main` was read at
 > `ecec63b3116ef7ee839d81adb2150fc9cdf4b953`; the findings below are verified
 > from `connectors/api-hub/src/index.ts` and
@@ -101,6 +101,25 @@ rate_limited`, `statusCode`, `payload`, `errorCode`, `retryable`,
 the AI Hub repository, not a Hub-hosted governed invocation endpoint, and its
 schema is **incompatible** with the Hub's governed ingress (`{ envelope, body }`
 → 202 + signed receipt). This lane did **not** create a competing connector.
+
+**The AI Hub's own docs list `/v1/operations` as a dependency (verified
+`ecec63b3`).** `docs/integrations/API-HUB.md` §8 ("Dependencies on the API Hub")
+explicitly lists "A stable `/v1/operations` endpoint", service-to-service
+authentication, credential reference resolution and response redaction
+guarantees. That written dependency cannot be satisfied by the Hub as written,
+because the Hub has no governed `/v1/operations` invocation route (its
+`/v1/operations/*` routes are monitoring only). This is a reconciliation blocker
+for the AI Hub PM, not a Hub defect.
+
+**The AI Hub gateway already enforces credential-reference-only and fail-closed
+policy (verified `ecec63b3`).** `services/integration-gateway/src/index.ts`
+exposes `invokeExternalOperation(request, apiHub, complianceHub)` (fails closed
+if policy resolution throws) and `assertCredentialReferenceOnly({ credentialRef,
+rawCredential })` (rejects any raw credential). Its service-identity model
+(`packages/security/src/service-identity.ts`) stores only a hex-64
+`secretDigest`, denies on any tenant/connected-system/environment/scope
+mismatch, and treats revocation (`status: disabled`) as terminal. These are
+compatible with the Hub's governed envelope and credential lifecycle.
 
 **`/v1/service-requests` does not exist in the AI Hub (verified).** A GitHub
 code search for `service-requests` in `thefsts/fsts-ai-hub` at `ecec63b3`
