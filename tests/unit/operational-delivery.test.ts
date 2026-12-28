@@ -546,6 +546,7 @@ describe('durable outbox delivery driver', () => {
           outcome: 'UNCERTAIN',
           errorCode: 'RECEIVER_TRANSPORT_ERROR',
         })),
+        { receiverIdempotencyConfirmed: true },
       ),
     );
 
@@ -563,18 +564,43 @@ describe('durable outbox delivery driver', () => {
     const boundary = new FakeBoundary();
     boundary.claimed = [entry];
     const driver = createOutboxDriver(
-      driverDeps(boundary, {
-        targetSystemId: 'REGIVANTA',
-        deliver: async () => {
-          throw new Error('socket hang up');
+      driverDeps(
+        boundary,
+        {
+          targetSystemId: 'REGIVANTA',
+          deliver: async () => {
+            throw new Error('socket hang up');
+          },
         },
-      }),
+        { receiverIdempotencyConfirmed: true },
+      ),
     );
 
     const result = await driver.runOnce(NOW);
     expect(result.retried).toBe(1);
     expect(boundary.attemptRequests[0]!.outcome).toBe('UNCERTAIN');
     expect(boundary.attemptRequests[0]!.errorCode).toBe('DELIVERY_TRANSPORT_ERROR');
+  });
+
+  it('fails closed on UNCERTAIN when receiver idempotency is not confirmed', async () => {
+    const entry = makeEntry();
+    const boundary = new FakeBoundary();
+    boundary.claimed = [entry];
+    const events: OutboxDriverEvent[] = [];
+    const driver = createOutboxDriver(
+      driverDeps(
+        boundary,
+        makeTarget(() => ({ outcome: 'UNCERTAIN', errorCode: 'RECEIVER_TRANSPORT_ERROR' })),
+        { onEvent: (event) => events.push(event) },
+      ),
+    );
+
+    const result = await driver.runOnce(NOW);
+    expect(result.retried).toBe(0);
+    expect(result.failed).toBe(1);
+    expect(boundary.attemptRequests[0]!.outcome).toBe('UNCERTAIN');
+    expect(boundary.attemptRequests[0]!.retryBlocked).toBe(true);
+    expect(events.some((e) => e.type === 'outbox.terminal_failure')).toBe(true);
   });
 
   it('recovers after a crash between delivery and attempt recording', async () => {

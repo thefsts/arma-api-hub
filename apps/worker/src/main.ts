@@ -93,6 +93,7 @@ function loadOutboxDriver(config: ApiHubConfig, log: SafeLogger, instanceId: str
     ...(config.API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY !== undefined
       ? { ackSigningKey: config.API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY }
       : {}),
+    receiverIdempotencyConfirmed: config.API_HUB_DEV_OUTBOX_RECEIVER_IDEMPOTENCY_CONFIRMED === true,
     onEvent: (event) => {
       log.info('outbox.driver', {
         eventType: event.type,

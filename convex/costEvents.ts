@@ -32,6 +32,7 @@ import {
   type AuthorizationContext,
 } from './lib/authz';
 import { apiCostEventDoc, apiUsageRecordDoc, costReconciliationDoc } from './lib/returns';
+import { emitCostAttributionExport } from './lib/operationalEmit';
 import { fail } from './lib/errors';
 import { newId } from './lib/ids';
 import { computeCostMinor } from './lib/cost';
@@ -418,5 +419,70 @@ export const listReconciliationsByStatus = internalQuery({
       .query('costReconciliations')
       .withIndex('by_status', (q) => q.eq('status', args.status))
       .take(limit);
+  },
+});
+
+/**
+ * Enqueue the REGIVANTA cost-ATTRIBUTION export for one billing period.
+ *
+ * Phase 1A: this is the server-side producer for
+ * `apiHub.costAttributionProvided`. It exports attribution ONLY — tenant,
+ * product, connector, vendor, cost-event id, amount and currency — never an
+ * allocation, margin or profitability field. `apiCostEvents` remains the
+ * canonical cost authority and REGIVANTA owns allocation.
+ *
+ * Bounded: at most `limit` (default 100, max 200) cost events are included.
+ * The export is skipped when the period spans more than one currency, because
+ * a single `currency` field cannot honestly represent a mixed-currency total.
+ */
+export const enqueueCostAttributionExport = internalMutation({
+  args: {
+    billingPeriod: v.string(),
+    environment: v.string(),
+    limit: v.optional(v.number()),
+  },
+  returns: v.union(
+    v.literal('ENQUEUED'),
+    v.literal('EXISTING'),
+    v.literal('SKIPPED_UNBOUND'),
+    v.literal('SKIPPED_TOO_LARGE'),
+    v.literal('SKIPPED_MIXED_CURRENCY'),
+    v.literal('SKIPPED_NO_RECORDS'),
+  ),
+  handler: async (ctx, args) => {
+    const authz = await requireAuthorizationContext(ctx);
+    requireRole(authz, ['admin', 'operator', 'service']);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(args.billingPeriod)) {
+      fail('VALIDATION_FAILED', 'billingPeriod must be YYYY-MM.');
+    }
+    if (!authz.environments.has(args.environment)) {
+      fail('FORBIDDEN', 'The caller is not authorized for this environment.', {
+        environment: args.environment,
+      });
+    }
+    const limit = Math.min(Math.max(args.limit ?? 100, 1), 200);
+    const rows = await ctx.db
+      .query('apiCostEvents')
+      .withIndex('by_billingPeriod', (q) => q.eq('billingPeriod', args.billingPeriod))
+      .take(limit);
+    const scoped = rows.filter((row) => canAccessCostRow(authz, row));
+    if (scoped.length === 0) return 'SKIPPED_NO_RECORDS' as const;
+    const currency = scoped[0]?.currency;
+    if (currency === undefined || scoped.some((row) => row.currency !== currency)) {
+      return 'SKIPPED_MIXED_CURRENCY' as const;
+    }
+    return await emitCostAttributionExport(ctx, {
+      environment: args.environment,
+      billingPeriod: args.billingPeriod,
+      currency,
+      records: scoped.map((row) => ({
+        costEventId: row.costEventId,
+        vendorId: row.vendorId,
+        connectorId: row.connectorId,
+        ...(row.tenantId !== undefined ? { tenantId: row.tenantId } : {}),
+        amountMinor: row.amountMinor,
+        currency: row.currency,
+      })),
+    });
   },
 });

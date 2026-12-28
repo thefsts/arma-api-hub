@@ -30,6 +30,7 @@ import type * as http from "../http.js";
 import type * as idempotency from "../idempotency.js";
 import type * as jobQueue from "../jobQueue.js";
 import type * as killSwitches from "../killSwitches.js";
+import type * as lib_ackSignature from "../lib/ackSignature.js";
 import type * as lib_audit from "../lib/audit.js";
 import type * as lib_authz from "../lib/authz.js";
 import type * as lib_cost from "../lib/cost.js";
@@ -83,6 +84,7 @@ declare const fullApi: ApiFromModules<{
   idempotency: typeof idempotency;
   jobQueue: typeof jobQueue;
   killSwitches: typeof killSwitches;
+  "lib/ackSignature": typeof lib_ackSignature;
   "lib/audit": typeof lib_audit;
   "lib/authz": typeof lib_authz;
   "lib/cost": typeof lib_cost;

@@ -39,6 +39,7 @@ import {
   RESEND_MAX_BODY_BYTES,
   RESEND_MAX_SIGNATURE_HEADER_LENGTH,
 } from './lib/resendVerification';
+import { verifyAckSignature } from './lib/ackSignature';
 
 const MAX_BODY_BYTES = 131_072;
 const MAX_CLOCK_SKEW_MS = 60_000;
@@ -1000,6 +1001,10 @@ http.route({
     }
     if (!OUTBOX_ATTEMPT_OUTCOMES.has(outcome)) return errorResponse('INVALID_OUTCOME', 400);
     const errorCode = optionalStr(body, 'errorCode');
+    const retryBlocked = body['retryBlocked'];
+    if (retryBlocked !== undefined && typeof retryBlocked !== 'boolean') {
+      return errorResponse('INVALID_FIELD', 400);
+    }
     const now = optionalNum(body, 'now');
     if (now === null) return errorResponse('INVALID_FIELD', 400);
 
@@ -1013,6 +1018,7 @@ http.route({
       startedAt,
       finishedAt,
       ...(errorCode !== undefined ? { errorCode } : {}),
+      ...(retryBlocked !== undefined ? { retryBlocked } : {}),
     };
     try {
       const result = await ctx.runMutation(
@@ -1064,6 +1070,46 @@ http.route({
     if (!OUTBOX_ENVIRONMENTS.has(environment)) return errorResponse('INVALID_ENVIRONMENT', 400);
     const now = optionalNum(body, 'now');
     if (now === null) return errorResponse('INVALID_FIELD', 400);
+
+    // Signed acknowledgement verification (Phase 1A). The signature is checked
+    // BEFORE the ack is recorded, so a forged or tampered ack can never mark an
+    // export ACKNOWLEDGED. Fail closed: no keyring, no signature, unknown keyId
+    // or a signature over different fields all reject.
+    const rawSignature = body['signature'];
+    let signature: { algorithm: string; keyId: string; value: string } | undefined;
+    if (rawSignature !== undefined) {
+      if (
+        rawSignature === null ||
+        typeof rawSignature !== 'object' ||
+        Array.isArray(rawSignature)
+      ) {
+        return errorResponse('INVALID_SIGNATURE', 400);
+      }
+      const record = rawSignature as Record<string, unknown>;
+      const algorithm = str(record, 'algorithm');
+      const keyId = str(record, 'keyId');
+      const value = str(record, 'value');
+      if (algorithm === null || keyId === null || value === null) {
+        return errorResponse('INVALID_SIGNATURE', 400);
+      }
+      signature = { algorithm, keyId, value };
+    }
+    const verification = await verifyAckSignature(
+      {
+        exportId,
+        idempotencyKey,
+        acknowledgedBy,
+        ackReference,
+        acknowledgedAt,
+        environment,
+        correlationId,
+      },
+      replayDigest,
+      signature,
+    );
+    if (verification.result !== 'VERIFIED') {
+      return errorResponse(`ACK_${verification.result}`, 401);
+    }
 
     type Ack = Infer<typeof operationalExportAckInputValidator>;
     const ack: Ack = {
