@@ -153,3 +153,29 @@ export function computeDeviationPct(expectedMinor: number, observedMinor: number
   }
   return Math.round(((observedMinor - expectedMinor) / expectedMinor) * 10000) / 100;
 }
+
+/**
+ * Derive the `YYYY-MM` billing period from an epoch-ms instant using pure
+ * arithmetic (no `Date`), so queries and mutations stay deterministic.
+ *
+ * Single implementation: the routing gate (`productOnboardings.ts`) and the
+ * governed-dispatch cost guard (`costGuard.ts`) both derive the billing period
+ * through this function, so the period a limit is evaluated against is always
+ * the same period a charge is recorded under.
+ */
+export function billingPeriodFromEpochMs(ms: number): string {
+  const days = Math.floor(ms / 86_400_000);
+  // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+  const z = days + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365,
+  );
+  const y = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const month = mp + (mp < 10 ? 3 : -9);
+  const year = y + (month <= 2 ? 1 : 0);
+  return `${year}-${String(month).padStart(2, '0')}`;
+}

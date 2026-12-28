@@ -16,6 +16,7 @@
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import { requireAuthorizationContext, requireServiceBinding } from './lib/authz';
+import { purgeExpiredNoncesCore } from './lib/maintenance';
 
 export const isReplay = internalQuery({
   args: { serviceId: v.string(), nonce: v.string(), now: v.number() },
@@ -77,14 +78,6 @@ export const purgeExpired = internalMutation({
   args: { now: v.number(), limit: v.optional(v.number()) },
   returns: v.number(),
   handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(args.limit ?? 100, 1), 500);
-    const expired = await ctx.db
-      .query('nonceRecords')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
-      .take(limit);
-    for (const record of expired) {
-      await ctx.db.delete(record._id);
-    }
-    return expired.length;
+    return await purgeExpiredNoncesCore(ctx, { now: args.now, limit: args.limit });
   },
 });

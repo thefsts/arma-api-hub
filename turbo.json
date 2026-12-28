@@ -6,6 +6,10 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
+    "build:debug": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist-debug/**"]
+    },
     "typecheck": {
       "dependsOn": ["^build"]
     },

@@ -14,14 +14,14 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "build:debug": "tsc -p tsconfig.debug.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/main.js"
   },
   "dependencies": {
     "@arma/config": "workspace:*",
     "@arma/contracts": "workspace:*",
-    "@arma/events": "workspace:*",
-    "@arma/observability": "workspace:*",
-    "@arma/policy": "workspace:*"
+    "@arma/compliance-core-client": "workspace:*",
+    "@arma/observability": "workspace:*"
   }
 }

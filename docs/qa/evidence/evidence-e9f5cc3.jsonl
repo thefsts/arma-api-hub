@@ -1,0 +1,31 @@
+{"kind":"candidate","repository":"thefsts/arma-api-hub","commit":"e9f5cc3f9cc5544d0f8244d77996ee166c3ebd4c","pullRequest":10,"parent":"356822c8b81d073ec01d30f400fddd20cea48dd9","main":"7b07b89f142d272c72abf4356b58b5ddc6d78e9f","qaLaneHead":"d5cc9c982660b388064bb67614a2f97be51fd2c9","qaVerificationBranch":"phase8/qa-final-verification-356822c"}
+{"kind":"ci","commit":"e9f5cc3f9cc5544d0f8244d77996ee166c3ebd4c","runId":51196075696,"workflow":"CI","conclusion":"success"}
+{"kind":"gate","name":"install","command":"pnpm install --frozen-lockfile","node":"24.13.0","pnpm":"10.34.5","result":"clean"}
+{"kind":"gate","name":"format:check","result":"clean"}
+{"kind":"gate","name":"lint","result":"clean"}
+{"kind":"gate","name":"typecheck","tasks":30,"result":"clean"}
+{"kind":"gate","name":"convex:typecheck","command":"tsc -p convex/tsconfig.json --noEmit","result":"exit 0"}
+{"kind":"gate","name":"convex:guardrails","functions":183,"result":"clean"}
+{"kind":"gate","name":"test","filesPassed":78,"filesSkipped":1,"testsPassed":1466,"testsSkipped":4,"result":"pass"}
+{"kind":"gate","name":"build","tasks":19,"result":"success"}
+{"kind":"gate","name":"secret:scan","trackedFiles":477,"result":"clean"}
+{"kind":"gate","name":"deps:check","audit":"No known vulnerabilities found","sbomTotal":320,"sbomThirdParty":301,"sbomWorkspace":19,"result":"clean"}
+{"kind":"gate","name":"pnpm validate","result":"exit 0"}
+{"kind":"suite","name":"tests/regression/chat6-repairs.test.ts","passed":26,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"tests/certification/independent-final-review.test.ts","passed":15,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"tests/security/admin-authorization-mfa-audit.test.ts","passed":12,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"suite","name":"tests/security/durable-denial-audit.test.ts","passed":13,"failed":0,"evidenceClass":"IN_PROCESS"}
+{"kind":"defect","id":"DQ-01..07","status":"FIXED","verified":true,"evidenceClass":"IN_PROCESS"}
+{"kind":"defect","id":"SEC-01..04","status":"FIXED","verified":true,"evidenceClass":"IN_PROCESS"}
+{"kind":"defect","id":"DEF-001..011","status":"Repaired","verified":true,"evidenceClass":"IN_PROCESS"}
+{"kind":"control","name":"admin-mfa-authorization-audit","verified":true,"evidenceClass":"IN_PROCESS","residualRisk":"MFA enforced only on 3 productOnboardings mutations; other privileged admin mutations use requireGlobal/requireRole without MFA"}
+{"kind":"control","name":"durable-denial-audit-sink","verified":true,"evidenceClass":"IN_PROCESS","implementation":"convex/audit.ts:recordDeniedAdministration + governed action wrappers"}
+{"kind":"identity","name":"qualivanta-development","manifest":"contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json","supportedEnvironments":["DEVELOPMENT"],"routingIdentity":"svc-qualivanta-development","productionIsolationPreserved":true}
+{"kind":"skipped","test":"cross-system-compatibility: live QUALIVANTA test-execution/verified-result exchange","evidenceClass":"BLOCKED"}
+{"kind":"skipped","test":"cross-system-compatibility: live QUALIVANTA evidence-manifest/release-verification record exchange","evidenceClass":"BLOCKED"}
+{"kind":"skipped","test":"cross-system-compatibility: live QUALIVANTA GOLD certification issuance","evidenceClass":"BLOCKED"}
+{"kind":"skipped","test":"live-development-e2e","evidenceClass":"NOT EXECUTED"}
+{"kind":"verdict","scope":"source-merge-readiness","verdict":"GO_WITH_RECORDED_RESIDUAL_RISK"}
+{"kind":"verdict","scope":"development-deployment-readiness","verdict":"CONDITIONAL_GO"}
+{"kind":"verdict","scope":"live-interoperability","verdict":"NO_GO_BLOCKED"}
+{"kind":"statement","goldClaimed":false,"liveOperationsExecuted":false,"mergePerformed":false,"deploymentPerformed":false,"author":"Chat 4 (Independent QA)"}

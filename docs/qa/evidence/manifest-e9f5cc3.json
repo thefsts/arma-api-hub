@@ -1,0 +1,19 @@
+{
+  "manifestVersion": "1.0.0",
+  "runId": "chat4-checkpoint-356822c-to-e9f5cc3",
+  "repository": "thefsts/arma-api-hub",
+  "commit": "e9f5cc3f9cc5544d0f8244d77996ee166c3ebd4c",
+  "environment": "DEVELOPMENT",
+  "deployment": "non-production-logical (no live deployment executed)",
+  "generatedAt": "2026-12-23T17:40:45.808Z",
+  "evidence": {
+    "file": "docs/qa/evidence/evidence-e9f5cc3.jsonl",
+    "sha256": "f7e62ad0f69e95a1c3bf8cf8941375b56c72b9fd588f8a2712233bf1f00e377d",
+    "bytes": 3829,
+    "recordCount": 31
+  },
+  "redaction": {
+    "secretCount": 0,
+    "valuesDisclosed": false
+  }
+}

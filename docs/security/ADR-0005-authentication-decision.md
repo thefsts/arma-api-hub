@@ -146,3 +146,26 @@ handler.
 - **Keep public functions and add a role check.** Rejected: a public function is
   reachable by anyone who can reach the deployment, so the check would be the
   only barrier and the surface would remain exposed.
+
+## Addendum — 2026-12-23 (Phase 1A, Chat 1)
+
+`convex/auth.config.ts` is now committed. This does **not** reverse decision 2:
+no placeholder or example issuer is configured. The file is driven by the same
+`ARMA_TRUSTED_ISSUER` environment variable that `convex/lib/authz.ts` enforces
+and it fails closed:
+
+- `ARMA_TRUSTED_ISSUER` unset or blank → `providers: []`. Convex accepts no
+  caller identity, so every human path stays denied exactly as before.
+- `ARMA_TRUSTED_ISSUER` set to the approved issuer → exactly one OIDC provider
+  with `domain` = that issuer and `applicationID` = `ARMA_TRUSTED_AUDIENCE`
+  (default `arma-api-hub`). `authz.ts` still requires
+  `identity.issuer === ARMA_TRUSTED_ISSUER`, resolves a durable
+  `principalAuthorizations` record, and requires MFA assurance
+  (`amr`/`acr`) for every governed administrative action.
+
+Committing the configuration makes the trusted-authentication path complete and
+executable the moment the owner sets the issuer, without fabricating an
+identity provider. The guardrail now reports `auth.config.ts present: true`;
+all 200 Convex functions remain internal (0 public). Pinned by
+`tests/unit/auth-config.test.ts` and
+`tests/security/admin-authorization-mfa-audit.test.ts`.

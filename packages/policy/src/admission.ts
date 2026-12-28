@@ -53,6 +53,7 @@ export type AdmissionFailureCode =
   | 'CREDENTIAL_UNKNOWN'
   | 'CREDENTIAL_REVOKED'
   | 'CREDENTIAL_EXPIRED'
+  | 'CREDENTIAL_SERVICE_MISMATCH'
   | 'BODY_HASH_MISMATCH'
   | 'SIGNATURE_INVALID'
   | 'NONCE_REPLAYED'
@@ -116,6 +117,16 @@ export async function admitServiceRequest(input: AdmissionInput): Promise<Admiss
   if (!credential.ok) {
     return { ok: false, code: credential.code };
   }
+  // 4b. Service-identity binding: a key may only sign for the service that
+  //     owns it. Without this check a valid key belonging to service A could
+  //     sign an envelope that claims to be service B and inherit B's policy.
+  if (credential.record.serviceId !== envelope.serviceId) {
+    return {
+      ok: false,
+      code: 'CREDENTIAL_SERVICE_MISMATCH',
+      detail: { keyId: envelope.keyId },
+    };
+  }
 
   // 5. Byte-exact body hash.
   const recomputedBodyHash = bodyHashFor(input.rawBody);
@@ -124,6 +135,11 @@ export async function admitServiceRequest(input: AdmissionInput): Promise<Admiss
   }
 
   // 6. Canonical signature verification (timing-safe, clock-skew bounded).
+  //    The signature metadata must reference the same key the envelope is
+  //    verified against; a mismatch is a malformed/forged envelope.
+  if (envelope.signature.keyId !== envelope.keyId) {
+    return { ok: false, code: 'SIGNATURE_INVALID', detail: { reason: 'SIGNATURE_KEY_MISMATCH' } };
+  }
   const secret = input.resolveSecret(envelope.keyId);
   if (!secret) {
     return { ok: false, code: 'CREDENTIAL_UNKNOWN' };
