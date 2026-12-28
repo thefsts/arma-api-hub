@@ -42,6 +42,11 @@ import {
 import { fail } from './lib/errors';
 import { emitOperationalEvent, enqueueAlertExport } from './lib/operationalEmit';
 import {
+  purgeExpiredObservationsCore,
+  purgeExpiredOperationalEventsCore,
+  purgeExpiredOperationalOutboxCore,
+} from './lib/maintenance';
+import {
   componentHealthSnapshotDoc,
   dependencyHealthSnapshotDoc,
   operationalEventDoc,
@@ -440,20 +445,7 @@ export const purgeExpiredObservations = internalMutation({
   handler: async (ctx, args) => {
     const authz = await requireAuthorizationContext(ctx);
     requireRole(authz, WRITER_ROLES);
-    const limit = boundedLimit(args.limit, 500, 2000);
-    const expired = await ctx.db
-      .query('transportObservations')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
-      .take(limit);
-    let purged = 0;
-    for (const row of expired) {
-      // Fail-closed retention: a row whose retention policy could not be
-      // resolved has no `expiresAt` and must never be treated as expired.
-      if (row.expiresAt === undefined) continue;
-      await ctx.db.delete(row._id);
-      purged += 1;
-    }
-    return purged;
+    return await purgeExpiredObservationsCore(ctx, { now: args.now, limit: args.limit });
   },
 });
 
@@ -1006,18 +998,7 @@ export const purgeExpiredOperationalEvents = internalMutation({
   handler: async (ctx, args) => {
     const authz = await requireAuthorizationContext(ctx);
     requireRole(authz, WRITER_ROLES);
-    const limit = boundedLimit(args.limit, 500, 2000);
-    const expired = await ctx.db
-      .query('operationalEvents')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
-      .take(limit);
-    let purged = 0;
-    for (const row of expired) {
-      if (row.expiresAt === undefined) continue;
-      await ctx.db.delete(row._id);
-      purged += 1;
-    }
-    return purged;
+    return await purgeExpiredOperationalEventsCore(ctx, { now: args.now, limit: args.limit });
   },
 });
 
@@ -1810,38 +1791,11 @@ export const purgeExpiredOperationalOutbox = internalMutation({
     requireServiceScope(authz, args.serviceId);
     requireEnvironment(authz, args.environment);
     const now = args.now ?? Date.now();
-    const limit = boundedLimit(args.limit, 100, 200);
-    const candidates = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', now))
-      .take(limit * 2);
-
-    let purged = 0;
-    let purgedAttempts = 0;
-    let purgedAcks = 0;
-    for (const row of candidates) {
-      if (purged >= limit) break;
-      if (row.serviceId !== args.serviceId || row.environment !== args.environment) continue;
-      if (!(OUTBOX_TERMINAL_STATUSES as readonly string[]).includes(row.status)) continue;
-      const attempts = await ctx.db
-        .query('operationalOutboxAttempts')
-        .withIndex('by_outboxId_attemptNumber', (q) => q.eq('outboxId', row.outboxId))
-        .take(50);
-      for (const attempt of attempts) {
-        await ctx.db.delete(attempt._id);
-        purgedAttempts += 1;
-      }
-      const ack = await ctx.db
-        .query('operationalExportAcks')
-        .withIndex('by_outboxId', (q) => q.eq('outboxId', row.outboxId))
-        .first();
-      if (ack) {
-        await ctx.db.delete(ack._id);
-        purgedAcks += 1;
-      }
-      await ctx.db.delete(row._id);
-      purged += 1;
-    }
-    return { purged, purgedAttempts, purgedAcks };
+    return await purgeExpiredOperationalOutboxCore(ctx, {
+      serviceId: args.serviceId,
+      environment: args.environment,
+      now,
+      limit: args.limit,
+    });
   },
 });

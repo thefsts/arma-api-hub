@@ -31,6 +31,7 @@
 import { v } from 'convex/values';
 import { internalMutation, internalQuery } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
+import { purgeExpiredResendWebhooksCore } from './lib/maintenance';
 import {
   environmentValidator,
   resendAcceptanceStatusValidator,
@@ -954,21 +955,6 @@ export const purgeExpiredResendWebhooks = internalMutation({
       fail('FORBIDDEN', 'Only a global administrator may purge expired webhook records.');
     }
     if (!Number.isFinite(args.now)) fail('VALIDATION_FAILED', 'Invalid now.');
-    const limit = clampLimit(args.limit);
-    const events = await ctx.db
-      .query('resendWebhookEvents')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
-      .take(limit);
-    for (const row of events) {
-      await ctx.db.delete(row._id);
-    }
-    const quarantine = await ctx.db
-      .query('resendWebhookQuarantine')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
-      .take(limit);
-    for (const row of quarantine) {
-      await ctx.db.delete(row._id);
-    }
-    return { eventsPurged: events.length, quarantinePurged: quarantine.length };
+    return await purgeExpiredResendWebhooksCore(ctx, { now: args.now, limit: args.limit });
   },
 });

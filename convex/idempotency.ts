@@ -15,6 +15,7 @@ import { internalMutation, internalQuery } from './_generated/server';
 import { idempotencyStatusValidator } from './lib/validators';
 import { requireAuthorizationContext, requireServiceBinding } from './lib/authz';
 import { idempotencyRecordDoc } from './lib/returns';
+import { purgeExpiredIdempotencyCore } from './lib/maintenance';
 
 export const get = internalQuery({
   args: { serviceId: v.string(), idempotencyKey: v.string() },
@@ -105,14 +106,6 @@ export const purgeExpired = internalMutation({
   args: { now: v.number(), limit: v.optional(v.number()) },
   returns: v.number(),
   handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(args.limit ?? 100, 1), 500);
-    const expired = await ctx.db
-      .query('idempotencyRecords')
-      .withIndex('by_expiresAt', (q) => q.lte('expiresAt', args.now))
-      .take(limit);
-    for (const record of expired) {
-      await ctx.db.delete(record._id);
-    }
-    return expired.length;
+    return await purgeExpiredIdempotencyCore(ctx, { now: args.now, limit: args.limit });
   },
 });

@@ -15,6 +15,7 @@ import { internalMutation, internalQuery } from './_generated/server';
 import { requireAuthorizationContext, requireServiceScope } from './lib/authz';
 import { capabilityGrantDoc } from './lib/returns';
 import { fail } from './lib/errors';
+import { expireGrantsCore } from './lib/maintenance';
 
 export const listByService = internalQuery({
   args: { serviceId: v.string(), limit: v.optional(v.number()) },
@@ -117,14 +118,6 @@ export const expireGrants = internalMutation({
   args: { now: v.number(), limit: v.optional(v.number()) },
   returns: v.number(),
   handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(args.limit ?? 100, 1), 500);
-    const due = await ctx.db
-      .query('capabilityGrants')
-      .withIndex('by_status_expiresAt', (q) => q.eq('status', 'ACTIVE').lte('expiresAt', args.now))
-      .take(limit);
-    for (const grant of due) {
-      await ctx.db.patch(grant._id, { status: 'EXPIRED' });
-    }
-    return due.length;
+    return await expireGrantsCore(ctx, { now: args.now, limit: args.limit });
   },
 });
