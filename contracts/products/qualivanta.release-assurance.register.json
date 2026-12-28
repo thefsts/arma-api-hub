@@ -1,0 +1,39 @@
+{
+  "serviceId": "svc-qualivanta-release-assurance",
+  "displayName": "QUALIVANTA Release Assurance",
+  "productId": "qualivanta",
+  "environment": "PRODUCTION",
+  "owner": {
+    "ownerId": "owner-qualivanta-assurance",
+    "displayName": "QUALIVANTA Assurance Owner",
+    "contactRef": "assurance-owner@qualivanta.invalid",
+    "function": "release-assurance"
+  },
+  "classification": "CONFIDENTIAL",
+  "capabilities": [
+    {
+      "capability": "evidence.metadata.write",
+      "direction": "OUTBOUND",
+      "maxClassification": "CONFIDENTIAL",
+      "requiresApproval": true
+    },
+    {
+      "capability": "verification.submit",
+      "direction": "OUTBOUND",
+      "maxClassification": "CONFIDENTIAL",
+      "requiresApproval": true
+    },
+    {
+      "capability": "compliance.read",
+      "direction": "INBOUND",
+      "maxClassification": "INTERNAL",
+      "requiresApproval": false
+    },
+    {
+      "capability": "telemetry.write",
+      "direction": "OUTBOUND",
+      "maxClassification": "INTERNAL",
+      "requiresApproval": false
+    }
+  ]
+}

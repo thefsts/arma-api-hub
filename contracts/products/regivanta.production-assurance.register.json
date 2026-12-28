@@ -1,0 +1,33 @@
+{
+  "serviceId": "svc-regivanta-production-assurance",
+  "displayName": "REGIVANTA Production Assurance",
+  "productId": "regivanta",
+  "environment": "PRODUCTION",
+  "owner": {
+    "ownerId": "owner-regivanta-assurance",
+    "displayName": "REGIVANTA Production Assurance Owner",
+    "contactRef": "assurance-owner@regivanta.invalid",
+    "function": "production-assurance"
+  },
+  "classification": "CONFIDENTIAL",
+  "capabilities": [
+    {
+      "capability": "evidence.metadata.write",
+      "direction": "OUTBOUND",
+      "maxClassification": "CONFIDENTIAL",
+      "requiresApproval": true
+    },
+    {
+      "capability": "compliance.read",
+      "direction": "INBOUND",
+      "maxClassification": "INTERNAL",
+      "requiresApproval": false
+    },
+    {
+      "capability": "telemetry.write",
+      "direction": "OUTBOUND",
+      "maxClassification": "INTERNAL",
+      "requiresApproval": false
+    }
+  ]
+}
