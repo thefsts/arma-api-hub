@@ -12,6 +12,7 @@
   "packageManager": "pnpm@10.34.5",
   "scripts": {
     "build": "turbo run build",
+    "build:debug": "turbo run build:debug",
     "typecheck": "turbo run typecheck",
     "convex:typecheck": "tsc -p convex/tsconfig.json --noEmit",
     "lint": "eslint .",
