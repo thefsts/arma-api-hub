@@ -182,6 +182,7 @@ export const transportCostRecordSchema = z
 /** Closed operational event set. A caller cannot invent a kind. */
 export const operationalEventKindSchema = z.enum([
   'CREDENTIAL_EXPIRING',
+  'CREDENTIAL_EXPIRED',
   'CREDENTIAL_REVOKED',
   'KILL_SWITCH_ENGAGED',
   'KILL_SWITCH_RELEASED',
@@ -190,10 +191,17 @@ export const operationalEventKindSchema = z.enum([
   'SPENDING_LIMIT_WARNING',
   'SPENDING_LIMIT_THROTTLED',
   'SPENDING_LIMIT_BLOCKED',
+  'COST_CONTROL_DENIED',
   'INCIDENT_OPENED',
   'INCIDENT_RESOLVED',
   'RECONCILIATION_REQUIRED',
   'RECONCILIATION_RESOLVED',
+  'CONNECTOR_FAILURE',
+  'DEPENDENCY_OUTAGE',
+  'DELIVERY_FAILURE',
+  'DEAD_LETTER',
+  'AUTHORIZATION_FAILURE',
+  'SERVICE_DEGRADED',
 ]);
 
 export const operationalEventCategorySchema = z.enum([
@@ -203,6 +211,11 @@ export const operationalEventCategorySchema = z.enum([
   'SPENDING',
   'INCIDENT',
   'RECONCILIATION',
+  'CONNECTOR',
+  'DEPENDENCY',
+  'DELIVERY',
+  'AUTHORIZATION',
+  'SERVICE',
 ]);
 
 export const operationalEventSeveritySchema = z.enum(['INFO', 'WARNING', 'CRITICAL']);

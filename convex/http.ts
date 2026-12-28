@@ -27,7 +27,12 @@ import { httpRouter } from 'convex/server';
 import type { Infer } from 'convex/values';
 import { httpAction } from './_generated/server';
 import { internal } from './_generated/api';
-import type { operationalEventInputValidator } from './lib/validators';
+import type {
+  deliveryAttemptInputValidator,
+  operationalEventInputValidator,
+  operationalExportAckInputValidator,
+  operationalOutboxEnqueueInputValidator,
+} from './lib/validators';
 import {
   isOpaqueId,
   parseResendEventPayload,
@@ -451,6 +456,64 @@ http.route({
 });
 
 http.route({
+  path: '/queue/resolve-quarantine',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_QUEUE_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const jobId = str(body, 'jobId');
+    if (jobId === null) return errorResponse('INVALID_JOB_ID', 400);
+    const resolution = str(body, 'resolution');
+    if (
+      resolution !== 'CONFIRMED_DELIVERED' &&
+      resolution !== 'CONFIRMED_NOT_DELIVERED' &&
+      resolution !== 'ABANDONED'
+    ) {
+      return errorResponse('INVALID_RESOLUTION', 400);
+    }
+    const evidence = str(body, 'evidence');
+    if (evidence === null) return errorResponse('INVALID_EVIDENCE', 400);
+    const expectedAttempt = num(body, 'expectedAttempt');
+    if (expectedAttempt === null) return errorResponse('INVALID_EXPECTED_ATTEMPT', 400);
+    const now = optionalNum(body, 'now');
+    if (now === null) return errorResponse('INVALID_NOW', 400);
+    const result = await ctx.runMutation(internal.jobQueue.resolveQuarantined, {
+      jobId,
+      resolution,
+      evidence,
+      expectedAttempt,
+      actor: queueActor(),
+      ...(now !== undefined ? { now } : {}),
+    });
+    return jsonResponse(result, 200);
+  }),
+});
+
+http.route({
+  path: '/queue/quarantined',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_QUEUE_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const partition = optionalPartition(body);
+    if (partition === null) return errorResponse('INVALID_PARTITION', 400);
+    const limit = optionalNum(body, 'limit');
+    if (limit === null) return errorResponse('INVALID_LIMIT', 400);
+    const rows = await ctx.runQuery(internal.jobQueue.listQuarantined, {
+      ...partition,
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    return jsonResponse({ quarantined: rows }, 200);
+  }),
+});
+
+http.route({
   path: '/queue/release',
   method: 'POST',
   handler: httpAction(async (ctx, request) => {
@@ -707,6 +770,329 @@ function optionalStr(record: Record<string, unknown>, key: string): string | und
   const value = record[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
+
+/**
+ * Parse an OPTIONAL non-negative integer field. Returns `undefined` when
+ * absent, the number when valid, and `null` when present but malformed.
+ */
+function optionalNum(record: Record<string, unknown>, key: string): number | undefined | null {
+  if (record[key] === undefined) return undefined;
+  return num(record, key);
+}
+
+function outboxActor(): string {
+  const actor = process.env.ARMA_OUTBOX_ACTOR;
+  return typeof actor === 'string' && actor.length > 0 ? actor : 'service:api-hub-outbox';
+}
+
+const OUTBOX_EVENT_TYPES = new Set([
+  'apiHub.systemHealthReported',
+  'apiHub.dependencyHealthReported',
+  'apiHub.operationalIncidentReported',
+  'apiHub.serviceAvailabilityReported',
+  'apiHub.operationalAlertRaised',
+  'apiHub.costAttributionProvided',
+]);
+
+const OUTBOX_ATTEMPT_OUTCOMES = new Set([
+  'DELIVERED',
+  'RETRYABLE_FAILURE',
+  'TERMINAL_FAILURE',
+  'UNCERTAIN',
+]);
+
+const OUTBOX_ENVIRONMENTS = new Set(['DEVELOPMENT', 'PREVIEW', 'PRODUCTION']);
+
+// ============================================================================
+// Durable operational outbox endpoints (bearer: ARMA_OPERATIONS_AUTH_TOKEN)
+// ============================================================================
+//
+// These routes wire the durable operational outbox into an executable runtime
+// path. They are gated by the least-privilege operations token (distinct from
+// the queue, routing-gate and receipts tokens) and fail closed when it is
+// unset. Every route delegates to a service-boundary internal function that
+// preserves the same idempotency, lease-fencing and honesty rules as the
+// privileged variants. The outbox is API Hub-owned transport state; it is not
+// an incident record and not a financial record.
+
+http.route({
+  path: '/operations/outbox/enqueue',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+
+    const outboxId = str(body, 'outboxId');
+    const exportId = str(body, 'exportId');
+    const eventType = str(body, 'eventType');
+    const schemaVersion = str(body, 'schemaVersion');
+    const environment = str(body, 'environment');
+    const serviceId = str(body, 'serviceId');
+    const correlationId = str(body, 'correlationId');
+    const idempotencyKey = str(body, 'idempotencyKey');
+    const payloadJson = body['payloadJson'];
+    const payloadDigest = str(body, 'payloadDigest');
+    if (
+      outboxId === null ||
+      exportId === null ||
+      eventType === null ||
+      schemaVersion === null ||
+      environment === null ||
+      serviceId === null ||
+      correlationId === null ||
+      idempotencyKey === null ||
+      typeof payloadJson !== 'string' ||
+      payloadDigest === null
+    ) {
+      return errorResponse('INVALID_OUTBOX_ENTRY', 400);
+    }
+    if (!OUTBOX_EVENT_TYPES.has(eventType)) return errorResponse('INVALID_EVENT_TYPE', 400);
+    if (!OUTBOX_ENVIRONMENTS.has(environment)) return errorResponse('INVALID_ENVIRONMENT', 400);
+
+    const maxAttempts = optionalNum(body, 'maxAttempts');
+    const expiresAt = optionalNum(body, 'expiresAt');
+    const now = optionalNum(body, 'now');
+    if (maxAttempts === null || expiresAt === null || now === null) {
+      return errorResponse('INVALID_FIELD', 400);
+    }
+    const tenantId = optionalStr(body, 'tenantId');
+    const causationId = optionalStr(body, 'causationId');
+
+    type Entry = Infer<typeof operationalOutboxEnqueueInputValidator>;
+    const entry: Entry = {
+      outboxId,
+      exportId,
+      eventType: eventType as Entry['eventType'],
+      schemaVersion,
+      environment: environment as Entry['environment'],
+      serviceId,
+      correlationId,
+      idempotencyKey,
+      payloadJson,
+      payloadDigest,
+      ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(causationId !== undefined ? { causationId } : {}),
+      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+
+    try {
+      const result = await ctx.runMutation(
+        internal.observability.enqueueOperationalExportFromBoundary,
+        {
+          entry,
+          actor: outboxActor(),
+          ...(now !== undefined ? { now } : {}),
+        },
+      );
+      return jsonResponse(result, result.result === 'ENQUEUED' ? 201 : 200);
+    } catch {
+      return errorResponse('OUTBOX_ENQUEUE_REJECTED', 409);
+    }
+  }),
+});
+
+http.route({
+  path: '/operations/outbox/claim',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const serviceId = str(body, 'serviceId');
+    const environment = str(body, 'environment');
+    const leaseOwner = str(body, 'leaseOwner') ?? outboxActor();
+    if (serviceId === null || environment === null) {
+      return errorResponse('INVALID_CLAIM', 400);
+    }
+    if (!OUTBOX_ENVIRONMENTS.has(environment)) return errorResponse('INVALID_ENVIRONMENT', 400);
+    const limit = optionalNum(body, 'limit');
+    const leaseMs = optionalNum(body, 'leaseMs');
+    const now = optionalNum(body, 'now');
+    if (limit === null || leaseMs === null || now === null) {
+      return errorResponse('INVALID_FIELD', 400);
+    }
+    try {
+      const claimed = await ctx.runMutation(
+        internal.observability.claimDueOperationalExportsFromBoundary,
+        {
+          serviceId,
+          environment,
+          leaseOwner,
+          actor: outboxActor(),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(leaseMs !== undefined ? { leaseMs } : {}),
+          ...(now !== undefined ? { now } : {}),
+        },
+      );
+      return jsonResponse({ claimed }, 200);
+    } catch {
+      return errorResponse('OUTBOX_CLAIM_REJECTED', 409);
+    }
+  }),
+});
+
+http.route({
+  path: '/operations/outbox/attempt',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const attemptId = str(body, 'attemptId');
+    const outboxId = str(body, 'outboxId');
+    const attemptNumber = num(body, 'attemptNumber');
+    const outcome = str(body, 'outcome');
+    const leaseOwner = str(body, 'leaseOwner');
+    const startedAt = num(body, 'startedAt');
+    const finishedAt = num(body, 'finishedAt');
+    if (
+      attemptId === null ||
+      outboxId === null ||
+      attemptNumber === null ||
+      outcome === null ||
+      leaseOwner === null ||
+      startedAt === null ||
+      finishedAt === null
+    ) {
+      return errorResponse('INVALID_ATTEMPT', 400);
+    }
+    if (!OUTBOX_ATTEMPT_OUTCOMES.has(outcome)) return errorResponse('INVALID_OUTCOME', 400);
+    const errorCode = optionalStr(body, 'errorCode');
+    const now = optionalNum(body, 'now');
+    if (now === null) return errorResponse('INVALID_FIELD', 400);
+
+    type Attempt = Infer<typeof deliveryAttemptInputValidator>;
+    const attempt: Attempt = {
+      attemptId,
+      outboxId,
+      attemptNumber,
+      outcome: outcome as Attempt['outcome'],
+      leaseOwner,
+      startedAt,
+      finishedAt,
+      ...(errorCode !== undefined ? { errorCode } : {}),
+    };
+    try {
+      const result = await ctx.runMutation(
+        internal.observability.recordOperationalDeliveryAttemptFromBoundary,
+        {
+          attempt,
+          actor: outboxActor(),
+          ...(now !== undefined ? { now } : {}),
+        },
+      );
+      return jsonResponse(result, 200);
+    } catch {
+      return errorResponse('OUTBOX_ATTEMPT_REJECTED', 409);
+    }
+  }),
+});
+
+http.route({
+  path: '/operations/outbox/ack',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const ackId = str(body, 'ackId');
+    const exportId = str(body, 'exportId');
+    const idempotencyKey = str(body, 'idempotencyKey');
+    const acknowledgedBy = str(body, 'acknowledgedBy');
+    const ackReference = str(body, 'ackReference');
+    const acknowledgedAt = num(body, 'acknowledgedAt');
+    const environment = str(body, 'environment');
+    const correlationId = str(body, 'correlationId');
+    const replayDigest = str(body, 'replayDigest');
+    if (
+      ackId === null ||
+      exportId === null ||
+      idempotencyKey === null ||
+      acknowledgedBy === null ||
+      ackReference === null ||
+      acknowledgedAt === null ||
+      environment === null ||
+      correlationId === null ||
+      replayDigest === null
+    ) {
+      return errorResponse('INVALID_ACK', 400);
+    }
+    if (!OUTBOX_ENVIRONMENTS.has(environment)) return errorResponse('INVALID_ENVIRONMENT', 400);
+    const now = optionalNum(body, 'now');
+    if (now === null) return errorResponse('INVALID_FIELD', 400);
+
+    type Ack = Infer<typeof operationalExportAckInputValidator>;
+    const ack: Ack = {
+      ackId,
+      exportId,
+      idempotencyKey,
+      acknowledgedBy,
+      ackReference,
+      acknowledgedAt,
+      environment: environment as Ack['environment'],
+      correlationId,
+      replayDigest,
+    };
+    try {
+      const result = await ctx.runMutation(
+        internal.observability.acknowledgeOperationalExportFromBoundary,
+        {
+          ack,
+          actor: outboxActor(),
+          ...(now !== undefined ? { now } : {}),
+        },
+      );
+      return jsonResponse(result, 200);
+    } catch {
+      return errorResponse('OUTBOX_ACK_REJECTED', 409);
+    }
+  }),
+});
+
+http.route({
+  path: '/operations/outbox/get',
+  method: 'POST',
+  handler: httpAction(async (ctx, request) => {
+    if (!isAuthorized(request, process.env.ARMA_OPERATIONS_AUTH_TOKEN)) {
+      return errorResponse('UNAUTHORIZED', 401);
+    }
+    const body = await readJsonObject(request);
+    if (body === null) return errorResponse('INVALID_BODY', 400);
+    const serviceId = str(body, 'serviceId');
+    const environment = str(body, 'environment');
+    if (serviceId === null || environment === null) {
+      return errorResponse('INVALID_QUERY', 400);
+    }
+    if (!OUTBOX_ENVIRONMENTS.has(environment)) return errorResponse('INVALID_ENVIRONMENT', 400);
+    const outboxId = optionalStr(body, 'outboxId');
+    const exportId = optionalStr(body, 'exportId');
+    if (outboxId === undefined && exportId === undefined) {
+      return errorResponse('MISSING_IDENTIFIER', 400);
+    }
+    try {
+      const entry = await ctx.runQuery(internal.observability.getOperationalExportFromBoundary, {
+        serviceId,
+        environment,
+        actor: outboxActor(),
+        ...(outboxId !== undefined ? { outboxId } : {}),
+        ...(exportId !== undefined ? { exportId } : {}),
+      });
+      return jsonResponse({ entry }, 200);
+    } catch {
+      return errorResponse('OUTBOX_GET_REJECTED', 409);
+    }
+  }),
+});
 
 http.route({
   path: '/operations/events',

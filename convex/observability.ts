@@ -16,8 +16,10 @@
 // privileged internal mutations invoked by the Hub transport or worker.
 
 import { v } from 'convex/values';
+import type { Infer } from 'convex/values';
 import { paginationOptsValidator } from 'convex/server';
 import { internalMutation, internalQuery } from './_generated/server';
+import type { MutationCtx, QueryCtx } from './_generated/server';
 import {
   componentHealthInputValidator,
   deliveryAttemptInputValidator,
@@ -38,6 +40,7 @@ import {
   requireTenantScope,
 } from './lib/authz';
 import { fail } from './lib/errors';
+import { emitOperationalEvent, enqueueAlertExport } from './lib/operationalEmit';
 import {
   componentHealthSnapshotDoc,
   dependencyHealthSnapshotDoc,
@@ -359,6 +362,14 @@ export const recordDependencyHealth = internalMutation({
     await ctx.db.insert('dependencyHealthSnapshots', {
       ...args.snapshot,
     });
+    if (args.snapshot.state === 'UNAVAILABLE') {
+      await emitOperationalEvent(ctx, {
+        eventKind: 'DEPENDENCY_OUTAGE',
+        dedupeKey: `dependency:${args.snapshot.snapshotId}`,
+        environment: args.snapshot.environment,
+        subjectRef: args.snapshot.dependencyId,
+      });
+    }
     return args.snapshot.snapshotId;
   },
 });
@@ -459,6 +470,7 @@ export const purgeExpiredObservations = internalMutation({
 /** Fixed category per operational event kind. Mirrors @arma/observability. */
 const EVENT_CATEGORY_BY_KIND: Record<string, string> = {
   CREDENTIAL_EXPIRING: 'CREDENTIAL',
+  CREDENTIAL_EXPIRED: 'CREDENTIAL',
   CREDENTIAL_REVOKED: 'CREDENTIAL',
   KILL_SWITCH_ENGAGED: 'KILL_SWITCH',
   KILL_SWITCH_RELEASED: 'KILL_SWITCH',
@@ -467,15 +479,23 @@ const EVENT_CATEGORY_BY_KIND: Record<string, string> = {
   SPENDING_LIMIT_WARNING: 'SPENDING',
   SPENDING_LIMIT_THROTTLED: 'SPENDING',
   SPENDING_LIMIT_BLOCKED: 'SPENDING',
+  COST_CONTROL_DENIED: 'SPENDING',
   INCIDENT_OPENED: 'INCIDENT',
   INCIDENT_RESOLVED: 'INCIDENT',
   RECONCILIATION_REQUIRED: 'RECONCILIATION',
   RECONCILIATION_RESOLVED: 'RECONCILIATION',
+  CONNECTOR_FAILURE: 'CONNECTOR',
+  DEPENDENCY_OUTAGE: 'DEPENDENCY',
+  DELIVERY_FAILURE: 'DELIVERY',
+  DEAD_LETTER: 'DELIVERY',
+  AUTHORIZATION_FAILURE: 'AUTHORIZATION',
+  SERVICE_DEGRADED: 'SERVICE',
 };
 
 /** Fixed severity per operational event kind. Mirrors @arma/observability. */
 const EVENT_SEVERITY_BY_KIND: Record<string, string> = {
   CREDENTIAL_EXPIRING: 'WARNING',
+  CREDENTIAL_EXPIRED: 'CRITICAL',
   CREDENTIAL_REVOKED: 'CRITICAL',
   KILL_SWITCH_ENGAGED: 'CRITICAL',
   KILL_SWITCH_RELEASED: 'WARNING',
@@ -484,10 +504,17 @@ const EVENT_SEVERITY_BY_KIND: Record<string, string> = {
   SPENDING_LIMIT_WARNING: 'WARNING',
   SPENDING_LIMIT_THROTTLED: 'WARNING',
   SPENDING_LIMIT_BLOCKED: 'CRITICAL',
+  COST_CONTROL_DENIED: 'WARNING',
   INCIDENT_OPENED: 'CRITICAL',
   INCIDENT_RESOLVED: 'INFO',
   RECONCILIATION_REQUIRED: 'WARNING',
   RECONCILIATION_RESOLVED: 'INFO',
+  CONNECTOR_FAILURE: 'WARNING',
+  DEPENDENCY_OUTAGE: 'CRITICAL',
+  DELIVERY_FAILURE: 'WARNING',
+  DEAD_LETTER: 'CRITICAL',
+  AUTHORIZATION_FAILURE: 'CRITICAL',
+  SERVICE_DEGRADED: 'WARNING',
 };
 
 const DEFAULT_COMPONENT_FRESHNESS_MS = 60_000;
@@ -580,6 +607,16 @@ export const recordServiceOperationalEvent = internalMutation({
       category: category as 'CREDENTIAL',
       severity: severity as 'INFO',
       ...(args.expiresAt !== undefined ? { expiresAt: args.expiresAt } : {}),
+    });
+    await enqueueAlertExport(ctx, {
+      eventId: args.event.eventId,
+      eventKind: args.event.eventKind,
+      severity,
+      environment: args.event.environment,
+      observedAt: args.event.observedAt,
+      ...(args.event.tenantId !== undefined ? { tenantId: args.event.tenantId } : {}),
+      ...(args.event.subjectRef !== undefined ? { subjectRef: args.event.subjectRef } : {}),
+      ...(args.event.incidentRef !== undefined ? { incidentRef: args.event.incidentRef } : {}),
     });
     return args.event.eventId;
   },
@@ -699,6 +736,15 @@ export const recordComponentHealth = internalMutation({
       });
     }
     await ctx.db.insert('componentHealthSnapshots', { ...args.snapshot });
+    const { state, componentKind, componentId, environment, snapshotId } = args.snapshot;
+    if (state === 'UNAVAILABLE' || state === 'DEGRADED') {
+      await emitOperationalEvent(ctx, {
+        eventKind: componentKind === 'CONNECTOR' ? 'CONNECTOR_FAILURE' : 'SERVICE_DEGRADED',
+        dedupeKey: `component:${snapshotId}`,
+        environment,
+        subjectRef: componentId,
+      });
+    }
     return args.snapshot.snapshotId;
   },
 });
@@ -1097,6 +1143,74 @@ function outboxHonestyViolations(value: unknown, depth = 0, out: string[] = []):
  * downstream charge or incident. The payload is validated for JSON validity,
  * size, digest shape and honesty (no compliance/certification claim).
  */
+async function enqueueOperationalExportCore(
+  ctx: MutationCtx,
+  entry: Infer<typeof operationalOutboxEnqueueInputValidator>,
+  now: number,
+): Promise<{ result: 'ENQUEUED' | 'EXISTING'; outboxId: string }> {
+  const existingByKey = await ctx.db
+    .query('operationalOutbox')
+    .withIndex('by_idempotencyKey', (q) => q.eq('idempotencyKey', entry.idempotencyKey))
+    .first();
+  if (existingByKey) {
+    return { result: 'EXISTING' as const, outboxId: existingByKey.outboxId };
+  }
+  const existingByExport = await ctx.db
+    .query('operationalOutbox')
+    .withIndex('by_exportId', (q) => q.eq('exportId', entry.exportId))
+    .first();
+  if (existingByExport) {
+    return { result: 'EXISTING' as const, outboxId: existingByExport.outboxId };
+  }
+
+  const payloadBytes = new TextEncoder().encode(entry.payloadJson).length;
+  if (payloadBytes > OUTBOX_MAX_PAYLOAD_BYTES) {
+    fail('VALIDATION_FAILED', 'Operational export payload exceeds the bounded size.', {
+      payloadBytes,
+    });
+  }
+  if (!/^[0-9a-f]{64}$/.test(entry.payloadDigest)) {
+    fail('VALIDATION_FAILED', 'Operational export digest must be a lowercase SHA-256 hex.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(entry.payloadJson);
+  } catch {
+    fail('VALIDATION_FAILED', 'Operational export payload must be valid JSON.');
+  }
+  const violations = outboxHonestyViolations(parsed);
+  if (violations.length > 0) {
+    fail('VALIDATION_FAILED', 'Operational export payload asserts a forbidden claim.', {
+      violations: violations.slice(0, 5).join('; '),
+    });
+  }
+
+  await ctx.db.insert('operationalOutbox', {
+    outboxId: entry.outboxId,
+    exportId: entry.exportId,
+    eventType: entry.eventType,
+    schemaVersion: entry.schemaVersion,
+    environment: entry.environment,
+    serviceId: entry.serviceId,
+    ...(entry.tenantId !== undefined ? { tenantId: entry.tenantId } : {}),
+    correlationId: entry.correlationId,
+    ...(entry.causationId !== undefined ? { causationId: entry.causationId } : {}),
+    idempotencyKey: entry.idempotencyKey,
+    payloadJson: entry.payloadJson,
+    payloadDigest: entry.payloadDigest,
+    status: 'PENDING' as const,
+    attempts: 0,
+    maxAttempts: outboxBoundedMaxAttempts(entry.maxAttempts),
+    nextAttemptAt: now,
+    createdAt: now,
+    updatedAt: now,
+    ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt } : {}),
+    complianceClaim: 'NONE' as const,
+    certificationClaim: 'NONE' as const,
+  });
+  return { result: 'ENQUEUED' as const, outboxId: entry.outboxId };
+}
+
 export const enqueueOperationalExport = internalMutation({
   args: {
     entry: operationalOutboxEnqueueInputValidator,
@@ -1113,69 +1227,29 @@ export const enqueueOperationalExport = internalMutation({
     requireServiceScope(authz, args.entry.serviceId);
     requireEnvironment(authz, args.entry.environment);
     if (args.entry.tenantId !== undefined) requireTenantScope(authz, args.entry.tenantId);
+    return enqueueOperationalExportCore(ctx, args.entry, args.now ?? Date.now());
+  },
+});
 
-    const existingByKey = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_idempotencyKey', (q) => q.eq('idempotencyKey', args.entry.idempotencyKey))
-      .first();
-    if (existingByKey) {
-      return { result: 'EXISTING' as const, outboxId: existingByKey.outboxId };
-    }
-    const existingByExport = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_exportId', (q) => q.eq('exportId', args.entry.exportId))
-      .first();
-    if (existingByExport) {
-      return { result: 'EXISTING' as const, outboxId: existingByExport.outboxId };
-    }
-
-    const payloadBytes = new TextEncoder().encode(args.entry.payloadJson).length;
-    if (payloadBytes > OUTBOX_MAX_PAYLOAD_BYTES) {
-      fail('VALIDATION_FAILED', 'Operational export payload exceeds the bounded size.', {
-        payloadBytes,
-      });
-    }
-    if (!/^[0-9a-f]{64}$/.test(args.entry.payloadDigest)) {
-      fail('VALIDATION_FAILED', 'Operational export digest must be a lowercase SHA-256 hex.');
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(args.entry.payloadJson);
-    } catch {
-      fail('VALIDATION_FAILED', 'Operational export payload must be valid JSON.');
-    }
-    const violations = outboxHonestyViolations(parsed);
-    if (violations.length > 0) {
-      fail('VALIDATION_FAILED', 'Operational export payload asserts a forbidden claim.', {
-        violations: violations.slice(0, 5).join('; '),
-      });
-    }
-
-    const now = args.now ?? Date.now();
-    await ctx.db.insert('operationalOutbox', {
-      outboxId: args.entry.outboxId,
-      exportId: args.entry.exportId,
-      eventType: args.entry.eventType,
-      schemaVersion: args.entry.schemaVersion,
-      environment: args.entry.environment,
-      serviceId: args.entry.serviceId,
-      ...(args.entry.tenantId !== undefined ? { tenantId: args.entry.tenantId } : {}),
-      correlationId: args.entry.correlationId,
-      ...(args.entry.causationId !== undefined ? { causationId: args.entry.causationId } : {}),
-      idempotencyKey: args.entry.idempotencyKey,
-      payloadJson: args.entry.payloadJson,
-      payloadDigest: args.entry.payloadDigest,
-      status: 'PENDING' as const,
-      attempts: 0,
-      maxAttempts: outboxBoundedMaxAttempts(args.entry.maxAttempts),
-      nextAttemptAt: now,
-      createdAt: now,
-      updatedAt: now,
-      ...(args.entry.expiresAt !== undefined ? { expiresAt: args.entry.expiresAt } : {}),
-      complianceClaim: 'NONE' as const,
-      certificationClaim: 'NONE' as const,
-    });
-    return { result: 'ENQUEUED' as const, outboxId: args.entry.outboxId };
+/**
+ * Service-boundary enqueue. Used by the authenticated HTTP outbox route, which
+ * enforces the least-privilege bearer token before calling this mutation. The
+ * `actor` is recorded for audit attribution; the same idempotency and honesty
+ * rules apply as the privileged variant.
+ */
+export const enqueueOperationalExportFromBoundary = internalMutation({
+  args: {
+    entry: operationalOutboxEnqueueInputValidator,
+    actor: v.string(),
+    now: v.optional(v.number()),
+  },
+  returns: v.object({
+    result: v.union(v.literal('ENQUEUED'), v.literal('EXISTING')),
+    outboxId: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) fail('VALIDATION_FAILED', 'actor is required.');
+    return enqueueOperationalExportCore(ctx, args.entry, args.now ?? Date.now());
   },
 });
 
@@ -1188,6 +1262,68 @@ export const enqueueOperationalExport = internalMutation({
  * reclaimable without any manual intervention. Bounded by `limit`; the caller
  * cannot scan the table.
  */
+async function claimDueOperationalExportsCore(
+  ctx: MutationCtx,
+  args: {
+    serviceId: string;
+    environment: string;
+    leaseOwner: string;
+    limit?: number | undefined;
+    leaseMs?: number | undefined;
+    now?: number | undefined;
+  },
+) {
+  if (args.leaseOwner.length === 0 || args.leaseOwner.length > 120) {
+    fail('VALIDATION_FAILED', 'leaseOwner must be 1..120 characters.');
+  }
+  const limit = boundedLimit(args.limit, 20, 100);
+  const leaseMs = outboxBoundedLeaseMs(args.leaseMs);
+  const now = args.now ?? Date.now();
+  const scanBound = limit * 4;
+
+  const pending = await ctx.db
+    .query('operationalOutbox')
+    .withIndex('by_environment_status', (q) =>
+      q.eq('environment', args.environment as 'DEVELOPMENT').eq('status', 'PENDING'),
+    )
+    .take(scanBound);
+  const inFlight = await ctx.db
+    .query('operationalOutbox')
+    .withIndex('by_environment_status', (q) =>
+      q.eq('environment', args.environment as 'DEVELOPMENT').eq('status', 'IN_FLIGHT'),
+    )
+    .take(scanBound);
+
+  const due = [...pending, ...inFlight]
+    .filter((row) => row.serviceId === args.serviceId)
+    .filter((row) =>
+      row.status === 'PENDING'
+        ? row.nextAttemptAt === undefined || row.nextAttemptAt <= now
+        : row.leaseExpiresAt === undefined || row.leaseExpiresAt <= now,
+    )
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(0, limit);
+
+  const claimed: typeof due = [];
+  for (const row of due) {
+    const leaseExpiresAt = now + leaseMs;
+    await ctx.db.patch(row._id, {
+      status: 'IN_FLIGHT' as const,
+      leaseOwner: args.leaseOwner,
+      leaseExpiresAt,
+      updatedAt: now,
+    });
+    claimed.push({
+      ...row,
+      status: 'IN_FLIGHT' as const,
+      leaseOwner: args.leaseOwner,
+      leaseExpiresAt,
+      updatedAt: now,
+    });
+  }
+  return claimed;
+}
+
 export const claimDueOperationalExports = internalMutation({
   args: {
     serviceId: v.string(),
@@ -1203,55 +1339,25 @@ export const claimDueOperationalExports = internalMutation({
     requireRole(authz, WRITER_ROLES);
     requireServiceScope(authz, args.serviceId);
     requireEnvironment(authz, args.environment);
-    if (args.leaseOwner.length === 0 || args.leaseOwner.length > 120) {
-      fail('VALIDATION_FAILED', 'leaseOwner must be 1..120 characters.');
-    }
-    const limit = boundedLimit(args.limit, 20, 100);
-    const leaseMs = outboxBoundedLeaseMs(args.leaseMs);
-    const now = args.now ?? Date.now();
-    const scanBound = limit * 4;
+    return claimDueOperationalExportsCore(ctx, args);
+  },
+});
 
-    const pending = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_environment_status', (q) =>
-        q.eq('environment', args.environment as 'DEVELOPMENT').eq('status', 'PENDING'),
-      )
-      .take(scanBound);
-    const inFlight = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_environment_status', (q) =>
-        q.eq('environment', args.environment as 'DEVELOPMENT').eq('status', 'IN_FLIGHT'),
-      )
-      .take(scanBound);
-
-    const due = [...pending, ...inFlight]
-      .filter((row) => row.serviceId === args.serviceId)
-      .filter((row) =>
-        row.status === 'PENDING'
-          ? row.nextAttemptAt === undefined || row.nextAttemptAt <= now
-          : row.leaseExpiresAt === undefined || row.leaseExpiresAt <= now,
-      )
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .slice(0, limit);
-
-    const claimed: typeof due = [];
-    for (const row of due) {
-      const leaseExpiresAt = now + leaseMs;
-      await ctx.db.patch(row._id, {
-        status: 'IN_FLIGHT' as const,
-        leaseOwner: args.leaseOwner,
-        leaseExpiresAt,
-        updatedAt: now,
-      });
-      claimed.push({
-        ...row,
-        status: 'IN_FLIGHT' as const,
-        leaseOwner: args.leaseOwner,
-        leaseExpiresAt,
-        updatedAt: now,
-      });
-    }
-    return claimed;
+/** Service-boundary claim used by the authenticated HTTP outbox route. */
+export const claimDueOperationalExportsFromBoundary = internalMutation({
+  args: {
+    serviceId: v.string(),
+    environment: v.string(),
+    leaseOwner: v.string(),
+    actor: v.string(),
+    limit: v.optional(v.number()),
+    leaseMs: v.optional(v.number()),
+    now: v.optional(v.number()),
+  },
+  returns: v.array(operationalOutboxEntryDoc),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) fail('VALIDATION_FAILED', 'actor is required.');
+    return claimDueOperationalExportsCore(ctx, args);
   },
 });
 
@@ -1262,6 +1368,98 @@ export const claimDueOperationalExports = internalMutation({
  * one, so a stale worker that lost its lease cannot double-count an attempt or
  * reopen a terminal entry. A duplicate `attemptId` is idempotent.
  */
+async function recordOperationalDeliveryAttemptCore(
+  ctx: MutationCtx,
+  attempt: Infer<typeof deliveryAttemptInputValidator>,
+  now: number,
+  authorizeRow: (row: { serviceId: string; environment: string }) => void,
+) {
+  const row = await ctx.db
+    .query('operationalOutbox')
+    .withIndex('by_outboxId', (q) => q.eq('outboxId', attempt.outboxId))
+    .first();
+  if (!row) {
+    fail('NOT_FOUND', 'No operational export with this outboxId.', {
+      outboxId: attempt.outboxId,
+    });
+  }
+  authorizeRow(row);
+
+  const duplicate = await ctx.db
+    .query('operationalOutboxAttempts')
+    .withIndex('by_attemptId', (q) => q.eq('attemptId', attempt.attemptId))
+    .first();
+  if (duplicate) {
+    return {
+      status: row.status,
+      attempts: row.attempts,
+      ...(row.nextAttemptAt !== undefined ? { nextAttemptAt: row.nextAttemptAt } : {}),
+      terminal: (OUTBOX_TERMINAL_STATUSES as readonly string[]).includes(row.status),
+    };
+  }
+
+  if (row.status !== 'IN_FLIGHT' || row.leaseOwner !== attempt.leaseOwner) {
+    fail('CONFLICT', 'The outbox entry is not leased to this worker.', {
+      outboxId: attempt.outboxId,
+    });
+  }
+  if (attempt.attemptNumber !== row.attempts + 1) {
+    fail('CONFLICT', 'Attempt number does not match the next bounded attempt.', {
+      expected: row.attempts + 1,
+      received: attempt.attemptNumber,
+    });
+  }
+  const transition = outboxNextState({
+    status: row.status,
+    attempts: row.attempts,
+    maxAttempts: row.maxAttempts,
+    outcome: attempt.outcome,
+    nowMs: now,
+  });
+
+  await ctx.db.insert('operationalOutboxAttempts', {
+    attemptId: attempt.attemptId,
+    outboxId: row.outboxId,
+    exportId: row.exportId,
+    attemptNumber: attempt.attemptNumber,
+    outcome: attempt.outcome,
+    ...(attempt.errorCode !== undefined ? { errorCode: attempt.errorCode } : {}),
+    leaseOwner: attempt.leaseOwner,
+    startedAt: attempt.startedAt,
+    finishedAt: attempt.finishedAt,
+    environment: row.environment,
+  });
+
+  await ctx.db.patch(row._id, {
+    status: transition.status as 'PENDING',
+    attempts: transition.attempts,
+    lastAttemptAt: now,
+    updatedAt: now,
+    ...(attempt.errorCode !== undefined ? { lastErrorCode: attempt.errorCode } : {}),
+    ...(transition.nextAttemptAt !== undefined ? { nextAttemptAt: transition.nextAttemptAt } : {}),
+    leaseOwner: undefined,
+    leaseExpiresAt: undefined,
+  });
+
+  if (transition.terminal && attempt.outcome !== 'DELIVERED') {
+    await emitOperationalEvent(ctx, {
+      eventKind: 'DELIVERY_FAILURE',
+      dedupeKey: `outbox:${row.outboxId}`,
+      environment: row.environment,
+      tenantId: row.tenantId,
+      subjectRef: row.outboxId,
+      exportAlert: row.eventType !== 'apiHub.operationalAlertRaised',
+    });
+  }
+
+  return {
+    status: transition.status as 'PENDING',
+    attempts: transition.attempts,
+    ...(transition.nextAttemptAt !== undefined ? { nextAttemptAt: transition.nextAttemptAt } : {}),
+    terminal: transition.terminal,
+  };
+}
+
 export const recordOperationalDeliveryAttempt = internalMutation({
   args: {
     attempt: deliveryAttemptInputValidator,
@@ -1276,85 +1474,39 @@ export const recordOperationalDeliveryAttempt = internalMutation({
   handler: async (ctx, args) => {
     const authz = await requireAuthorizationContext(ctx);
     requireRole(authz, WRITER_ROLES);
-    const row = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_outboxId', (q) => q.eq('outboxId', args.attempt.outboxId))
-      .first();
-    if (!row) {
-      fail('NOT_FOUND', 'No operational export with this outboxId.', {
-        outboxId: args.attempt.outboxId,
-      });
-    }
-    requireServiceScope(authz, row.serviceId);
-    requireEnvironment(authz, row.environment);
+    return recordOperationalDeliveryAttemptCore(
+      ctx,
+      args.attempt,
+      args.now ?? Date.now(),
+      (row) => {
+        requireServiceScope(authz, row.serviceId);
+        requireEnvironment(authz, row.environment);
+      },
+    );
+  },
+});
 
-    const duplicate = await ctx.db
-      .query('operationalOutboxAttempts')
-      .withIndex('by_attemptId', (q) => q.eq('attemptId', args.attempt.attemptId))
-      .first();
-    if (duplicate) {
-      return {
-        status: row.status,
-        attempts: row.attempts,
-        ...(row.nextAttemptAt !== undefined ? { nextAttemptAt: row.nextAttemptAt } : {}),
-        terminal: (OUTBOX_TERMINAL_STATUSES as readonly string[]).includes(row.status),
-      };
-    }
-
-    if (row.status !== 'IN_FLIGHT' || row.leaseOwner !== args.attempt.leaseOwner) {
-      fail('CONFLICT', 'The outbox entry is not leased to this worker.', {
-        outboxId: args.attempt.outboxId,
-      });
-    }
-    if (args.attempt.attemptNumber !== row.attempts + 1) {
-      fail('CONFLICT', 'Attempt number does not match the next bounded attempt.', {
-        expected: row.attempts + 1,
-        received: args.attempt.attemptNumber,
-      });
-    }
-    const now = args.now ?? Date.now();
-    const transition = outboxNextState({
-      status: row.status,
-      attempts: row.attempts,
-      maxAttempts: row.maxAttempts,
-      outcome: args.attempt.outcome,
-      nowMs: now,
-    });
-
-    await ctx.db.insert('operationalOutboxAttempts', {
-      attemptId: args.attempt.attemptId,
-      outboxId: row.outboxId,
-      exportId: row.exportId,
-      attemptNumber: args.attempt.attemptNumber,
-      outcome: args.attempt.outcome,
-      ...(args.attempt.errorCode !== undefined ? { errorCode: args.attempt.errorCode } : {}),
-      leaseOwner: args.attempt.leaseOwner,
-      startedAt: args.attempt.startedAt,
-      finishedAt: args.attempt.finishedAt,
-      environment: row.environment,
-    });
-
-    await ctx.db.patch(row._id, {
-      status: transition.status as 'PENDING',
-      attempts: transition.attempts,
-      lastAttemptAt: now,
-      updatedAt: now,
-      ...(args.attempt.errorCode !== undefined ? { lastErrorCode: args.attempt.errorCode } : {}),
-      ...(transition.nextAttemptAt !== undefined
-        ? { nextAttemptAt: transition.nextAttemptAt }
-        : {}),
-      leaseOwner: undefined,
-      leaseExpiresAt: undefined,
-    });
-
-    return {
-      status: transition.status as 'PENDING',
-      attempts: transition.attempts,
-      ...(transition.nextAttemptAt !== undefined
-        ? { nextAttemptAt: transition.nextAttemptAt }
-        : {}),
-      terminal: transition.terminal,
-    };
+/** Service-boundary attempt recording used by the authenticated HTTP route. */
+export const recordOperationalDeliveryAttemptFromBoundary = internalMutation({
+  args: {
+    attempt: deliveryAttemptInputValidator,
+    actor: v.string(),
+    now: v.optional(v.number()),
+  },
+  returns: v.object({
+    status: operationalOutboxStatusValidator,
+    attempts: v.number(),
+    nextAttemptAt: v.optional(v.number()),
+    terminal: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) fail('VALIDATION_FAILED', 'actor is required.');
+    return recordOperationalDeliveryAttemptCore(
+      ctx,
+      args.attempt,
+      args.now ?? Date.now(),
+      () => undefined,
+    );
   },
 });
 
@@ -1367,6 +1519,67 @@ export const recordOperationalDeliveryAttempt = internalMutation({
  * second acknowledgement. An unknown exportId is NOT_FOUND. An environment or
  * idempotency-key mismatch is a CONFLICT.
  */
+async function acknowledgeOperationalExportCore(
+  ctx: MutationCtx,
+  ack: Infer<typeof operationalExportAckInputValidator>,
+  now: number,
+  authorizeRow: (row: { serviceId: string }) => void,
+) {
+  const row = await ctx.db
+    .query('operationalOutbox')
+    .withIndex('by_exportId', (q) => q.eq('exportId', ack.exportId))
+    .first();
+  if (!row) {
+    return { result: 'NOT_FOUND' as const };
+  }
+  authorizeRow(row);
+  if (row.environment !== ack.environment) {
+    return { result: 'CONFLICT' as const };
+  }
+  if (row.idempotencyKey !== ack.idempotencyKey) {
+    return { result: 'CONFLICT' as const };
+  }
+
+  const existing = await ctx.db
+    .query('operationalExportAcks')
+    .withIndex('by_exportId', (q) => q.eq('exportId', ack.exportId))
+    .first();
+  if (existing) {
+    const same =
+      existing.idempotencyKey === ack.idempotencyKey &&
+      existing.ackReference === ack.ackReference &&
+      existing.acknowledgedBy === ack.acknowledgedBy;
+    return same
+      ? { result: 'ALREADY_ACKNOWLEDGED' as const, ackId: existing.ackId }
+      : { result: 'CONFLICT' as const };
+  }
+
+  await ctx.db.insert('operationalExportAcks', {
+    ackId: ack.ackId,
+    exportId: ack.exportId,
+    outboxId: row.outboxId,
+    idempotencyKey: ack.idempotencyKey,
+    acknowledgedBy: ack.acknowledgedBy,
+    ackReference: ack.ackReference,
+    acknowledgedAt: ack.acknowledgedAt,
+    environment: ack.environment,
+    correlationId: ack.correlationId,
+    replayDigest: ack.replayDigest,
+    complianceClaim: 'NONE' as const,
+    certificationClaim: 'NONE' as const,
+  });
+  await ctx.db.patch(row._id, {
+    status: 'ACKNOWLEDGED' as const,
+    ackReference: ack.ackReference,
+    acknowledgedBy: ack.acknowledgedBy,
+    acknowledgedAt: ack.acknowledgedAt,
+    leaseOwner: undefined,
+    leaseExpiresAt: undefined,
+    updatedAt: now,
+  });
+  return { result: 'ACKNOWLEDGED' as const, ackId: ack.ackId };
+}
+
 export const acknowledgeOperationalExport = internalMutation({
   args: {
     ack: operationalExportAckInputValidator,
@@ -1385,63 +1598,60 @@ export const acknowledgeOperationalExport = internalMutation({
     const authz = await requireAuthorizationContext(ctx);
     requireRole(authz, WRITER_ROLES);
     requireEnvironment(authz, args.ack.environment);
-
-    const row = await ctx.db
-      .query('operationalOutbox')
-      .withIndex('by_exportId', (q) => q.eq('exportId', args.ack.exportId))
-      .first();
-    if (!row) {
-      return { result: 'NOT_FOUND' as const };
-    }
-    requireServiceScope(authz, row.serviceId);
-    if (row.environment !== args.ack.environment) {
-      return { result: 'CONFLICT' as const };
-    }
-    if (row.idempotencyKey !== args.ack.idempotencyKey) {
-      return { result: 'CONFLICT' as const };
-    }
-
-    const existing = await ctx.db
-      .query('operationalExportAcks')
-      .withIndex('by_exportId', (q) => q.eq('exportId', args.ack.exportId))
-      .first();
-    if (existing) {
-      const same =
-        existing.idempotencyKey === args.ack.idempotencyKey &&
-        existing.ackReference === args.ack.ackReference &&
-        existing.acknowledgedBy === args.ack.acknowledgedBy;
-      return same
-        ? { result: 'ALREADY_ACKNOWLEDGED' as const, ackId: existing.ackId }
-        : { result: 'CONFLICT' as const };
-    }
-
-    const now = args.now ?? Date.now();
-    await ctx.db.insert('operationalExportAcks', {
-      ackId: args.ack.ackId,
-      exportId: args.ack.exportId,
-      outboxId: row.outboxId,
-      idempotencyKey: args.ack.idempotencyKey,
-      acknowledgedBy: args.ack.acknowledgedBy,
-      ackReference: args.ack.ackReference,
-      acknowledgedAt: args.ack.acknowledgedAt,
-      environment: args.ack.environment,
-      correlationId: args.ack.correlationId,
-      replayDigest: args.ack.replayDigest,
-      complianceClaim: 'NONE' as const,
-      certificationClaim: 'NONE' as const,
+    return acknowledgeOperationalExportCore(ctx, args.ack, args.now ?? Date.now(), (row) => {
+      requireServiceScope(authz, row.serviceId);
     });
-    await ctx.db.patch(row._id, {
-      status: 'ACKNOWLEDGED' as const,
-      ackReference: args.ack.ackReference,
-      acknowledgedBy: args.ack.acknowledgedBy,
-      acknowledgedAt: args.ack.acknowledgedAt,
-      leaseOwner: undefined,
-      leaseExpiresAt: undefined,
-      updatedAt: now,
-    });
-    return { result: 'ACKNOWLEDGED' as const, ackId: args.ack.ackId };
   },
 });
+
+/** Service-boundary acknowledgement used by the authenticated HTTP route. */
+export const acknowledgeOperationalExportFromBoundary = internalMutation({
+  args: {
+    ack: operationalExportAckInputValidator,
+    actor: v.string(),
+    now: v.optional(v.number()),
+  },
+  returns: v.object({
+    result: v.union(
+      v.literal('ACKNOWLEDGED'),
+      v.literal('ALREADY_ACKNOWLEDGED'),
+      v.literal('NOT_FOUND'),
+      v.literal('CONFLICT'),
+    ),
+    ackId: v.optional(v.string()),
+  }),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) fail('VALIDATION_FAILED', 'actor is required.');
+    return acknowledgeOperationalExportCore(ctx, args.ack, args.now ?? Date.now(), () => undefined);
+  },
+});
+
+async function getOperationalExportCore(
+  ctx: QueryCtx,
+  args: {
+    serviceId: string;
+    environment: string;
+    outboxId?: string | undefined;
+    exportId?: string | undefined;
+  },
+) {
+  if (args.outboxId === undefined && args.exportId === undefined) {
+    fail('VALIDATION_FAILED', 'Provide either outboxId or exportId.');
+  }
+  const row =
+    args.outboxId !== undefined
+      ? await ctx.db
+          .query('operationalOutbox')
+          .withIndex('by_outboxId', (q) => q.eq('outboxId', args.outboxId as string))
+          .first()
+      : await ctx.db
+          .query('operationalOutbox')
+          .withIndex('by_exportId', (q) => q.eq('exportId', args.exportId as string))
+          .first();
+  if (!row) return null;
+  if (row.serviceId !== args.serviceId || row.environment !== args.environment) return null;
+  return row;
+}
 
 /** Read one outbox entry by outboxId or exportId. Privileged internal query. */
 export const getOperationalExport = internalQuery({
@@ -1457,22 +1667,23 @@ export const getOperationalExport = internalQuery({
     requireRole(authz, READER_ROLES);
     requireServiceScope(authz, args.serviceId);
     requireEnvironment(authz, args.environment);
-    if (args.outboxId === undefined && args.exportId === undefined) {
-      fail('VALIDATION_FAILED', 'Provide either outboxId or exportId.');
-    }
-    const row =
-      args.outboxId !== undefined
-        ? await ctx.db
-            .query('operationalOutbox')
-            .withIndex('by_outboxId', (q) => q.eq('outboxId', args.outboxId as string))
-            .first()
-        : await ctx.db
-            .query('operationalOutbox')
-            .withIndex('by_exportId', (q) => q.eq('exportId', args.exportId as string))
-            .first();
-    if (!row) return null;
-    if (row.serviceId !== args.serviceId || row.environment !== args.environment) return null;
-    return row;
+    return getOperationalExportCore(ctx, args);
+  },
+});
+
+/** Service-boundary read used by the authenticated HTTP outbox route. */
+export const getOperationalExportFromBoundary = internalQuery({
+  args: {
+    serviceId: v.string(),
+    environment: v.string(),
+    outboxId: v.optional(v.string()),
+    exportId: v.optional(v.string()),
+    actor: v.string(),
+  },
+  returns: v.union(operationalOutboxEntryDoc, v.null()),
+  handler: async (ctx, args) => {
+    if (args.actor.trim().length === 0) fail('VALIDATION_FAILED', 'actor is required.');
+    return getOperationalExportCore(ctx, args);
   },
 });
 

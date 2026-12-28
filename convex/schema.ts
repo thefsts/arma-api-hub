@@ -50,6 +50,7 @@ import {
   componentKindValidator,
   deliveryAttemptOutcomeValidator,
   jobQueueStatusValidator,
+  quarantineResolutionValidator,
   operationalOutboxEventTypeValidator,
   operationalOutboxStatusValidator,
   optimizationKindValidator,
@@ -1177,6 +1178,14 @@ export default defineSchema({
     reservedAt: v.optional(v.number()),
     completedAt: v.optional(v.number()),
     reason: v.optional(v.string()),
+    // Phase 9 Chat 3 — quarantine reconciliation. An ambiguous delivery is
+    // resolved to exactly one outcome with operator evidence. The resolution is
+    // durable so a replay cannot re-resolve it, and so a CONFIRMED_NOT_DELIVERED
+    // re-queue can be distinguished from a blind replay.
+    quarantineResolution: v.optional(quarantineResolutionValidator),
+    quarantineEvidence: v.optional(v.string()),
+    quarantineResolvedBy: v.optional(v.string()),
+    quarantineResolvedAt: v.optional(v.number()),
     updatedAt: v.number(),
     createdAt: v.number(),
   })

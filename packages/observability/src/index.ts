@@ -19,6 +19,9 @@ export * from './cost.js';
 export * from './boundary.js';
 export * from './operations.js';
 export * from './outbox.js';
+export * from './producer.js';
+export * from './acknowledgement.js';
+export * from './notification.js';
 
 /** Keys that may appear in structured log/telemetry metadata. */
 export const SAFE_METADATA_KEYS = new Set([

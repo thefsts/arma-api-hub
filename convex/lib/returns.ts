@@ -45,6 +45,7 @@ import {
   componentKindValidator,
   deliveryAttemptOutcomeValidator,
   jobQueueStatusValidator,
+  quarantineResolutionValidator,
   operationalOutboxEventTypeValidator,
   operationalOutboxStatusValidator,
   optimizationKindValidator,
@@ -893,6 +894,10 @@ export const jobQueueDoc = v.object({
   reservedAt: v.optional(v.number()),
   completedAt: v.optional(v.number()),
   reason: v.optional(v.string()),
+  quarantineResolution: v.optional(quarantineResolutionValidator),
+  quarantineEvidence: v.optional(v.string()),
+  quarantineResolvedBy: v.optional(v.string()),
+  quarantineResolvedAt: v.optional(v.number()),
   updatedAt: v.number(),
   createdAt: v.number(),
 });

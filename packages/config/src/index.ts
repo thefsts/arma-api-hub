@@ -190,6 +190,52 @@ export const configSchema = z.object({
    * onboarding authority.
    */
   API_HUB_DEV_RECEIPTS_AUTH_TOKEN: z.string().optional(),
+
+  // -------------------------------------------------------------------------
+  // Durable operational outbox driver (Phase 9, Chat 3).
+  //
+  // DISABLED BY DEFAULT. When enabled the worker claims due operational exports
+  // from the durable outbox, delivers them to the receiving system, records a
+  // bounded attempt and records the signed acknowledgement. The driver reuses
+  // the OPERATIONS endpoint + token (`API_HUB_DEV_OPERATIONS_URL` /
+  // `API_HUB_DEV_OPERATIONS_AUTH_TOKEN`) — the outbox routes are part of the
+  // `/operations/*` family and share its least-privilege bearer token.
+  // -------------------------------------------------------------------------
+  /** True only when the durable outbox delivery driver is explicitly enabled. */
+  API_HUB_DEV_OUTBOX_ENABLED: booleanFlag(false),
+  /** Service identity the outbox entries are scoped to. */
+  API_HUB_DEV_OUTBOX_SERVICE_ID: z.string().optional(),
+  /** Environment partition the driver claims from. */
+  API_HUB_DEV_OUTBOX_ENVIRONMENT: z.enum(['DEVELOPMENT', 'PREVIEW', 'PRODUCTION']).optional(),
+  /** Worker instance identity presented as the outbox lease owner. */
+  API_HUB_DEV_OUTBOX_LEASE_OWNER: z.string().optional(),
+  /** Outbox reservation lease duration in ms (bounded server-side). */
+  API_HUB_DEV_OUTBOX_LEASE_MS: z.coerce.number().int().positive().default(30000),
+  /** Max outbox entries claimed per driver tick. */
+  API_HUB_DEV_OUTBOX_BATCH_LIMIT: z.coerce.number().int().positive().default(10),
+  /** Key id of the shared HMAC key that verifies acknowledgement signatures. */
+  API_HUB_DEV_OUTBOX_ACK_KEY_ID: z.string().default('hub-outbox-ack-v1'),
+  /** Shared HMAC key for acknowledgement signature verification (secret). */
+  API_HUB_DEV_OUTBOX_ACK_SIGNING_KEY: z.string().optional(),
+  /** Explicit receiving-system ingestion endpoint (no default; required to deliver). */
+  API_HUB_DEV_OUTBOX_DELIVERY_ENDPOINT: z.string().optional(),
+  /** Bearer token for the receiving-system ingestion endpoint (secret). */
+  API_HUB_DEV_OUTBOX_DELIVERY_AUTH_TOKEN: z.string().optional(),
+  /** Stable identity of the receiving system (e.g. REGIVANTA). */
+  API_HUB_DEV_OUTBOX_TARGET_SYSTEM: z.string().default('REGIVANTA'),
+
+  // -------------------------------------------------------------------------
+  // Outbound notification transport (Phase 9, Chat 3).
+  //
+  // DISABLED BY DEFAULT. Requires BOTH the explicit enable flag AND outbound
+  // delivery to be permitted AND an explicit endpoint + credential. There is no
+  // default provider URL and no fallback: a disabled transport sends nothing.
+  // -------------------------------------------------------------------------
+  API_HUB_DEV_NOTIFICATION_TRANSPORT_ENABLED: booleanFlag(false),
+  /** Explicit provider send endpoint (no default). */
+  API_HUB_DEV_NOTIFICATION_ENDPOINT: z.string().optional(),
+  /** Provider credential for the send endpoint (secret; env only). */
+  API_HUB_DEV_NOTIFICATION_AUTH_TOKEN: z.string().optional(),
 });
 
 export type ApiHubConfig = z.infer<typeof configSchema>;

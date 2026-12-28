@@ -30,6 +30,7 @@ import {
   vendorShutdownControlDoc,
 } from './lib/returns';
 import { fail } from './lib/errors';
+import { emitOperationalEvent } from './lib/operationalEmit';
 import { newId } from './lib/ids';
 import { evaluateThreshold } from './lib/cost';
 import { writeAuditEvent } from './lib/audit';
@@ -418,6 +419,14 @@ export const evaluateSpendingLimit = internalMutation({
       thresholdStatus: status,
       updatedAt: Date.now(),
     });
+
+    if (!allowed) {
+      await emitOperationalEvent(ctx, {
+        eventKind: 'COST_CONTROL_DENIED',
+        dedupeKey: `limit:${limit.limitId}:${args.billingPeriod}:${status}`,
+        subjectRef: limit.limitId,
+      });
+    }
 
     if (status !== 'OK') {
       await writeAuditEvent(ctx, {
