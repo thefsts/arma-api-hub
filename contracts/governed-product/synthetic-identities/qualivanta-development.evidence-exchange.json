@@ -1,0 +1,168 @@
+{
+  "contractId": "FSTS-ARMA-API-HUB-QUALIVANTA-DEVELOPMENT-EVIDENCE-EXCHANGE",
+  "contractVersion": "1.0.0",
+  "referenceDate": "2026-12-23",
+  "recordStatus": "DERIVED_FROM_EXISTING_HUB_ARTIFACTS",
+  "authority": "ARMA_API_HUB (Hub side only)",
+  "counterpart": "QUALIVANTA (thefsts/qualivanta#28 — not accessible from this lane)",
+  "description": "API Hub side of the authorized QUALIVANTA DEVELOPMENT test identity and evidence exchange contract. Every field is a projection of artifacts that already exist in arma-api-hub: contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json, tests/certification/live/manifest.ts, docs/qa/QUALIVANTA-INTEGRATION-REQUIREMENTS.md and docs/qa/CERTIFICATION-MATRIX.md. This contract invents no endpoint, no path, no scope, no issuer and no authority. QUALIVANTA owns software test results, automated QA, evidence verification, defect verification, release assurance, production verification and GOLD certification; the API Hub only supplies integration test targets, redacted test evidence and operational contract verification. Every QUALIVANTA-side value that is not observable from this lane is a REQUIREMENT under receivingSideBlockers, not a claim.",
+  "sourceArtifacts": [
+    "contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json",
+    "tests/certification/live/manifest.ts (EvidenceManifest, buildEvidenceManifest, manifestDigest, sha256File)",
+    "docs/qa/QUALIVANTA-INTEGRATION-REQUIREMENTS.md (the eight exchange areas, evidence classes)",
+    "docs/qa/CERTIFICATION-MATRIX.md",
+    "docs/qa/DEFECT-REGISTER.md"
+  ],
+  "testIdentity": {
+    "manifestRef": "contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json",
+    "productId": "qualivanta-development",
+    "routingIdentity": "svc-qualivanta-development",
+    "productType": "QUALITY_ASSURANCE",
+    "ownership": "FSTS_OWNED",
+    "supportedEnvironments": ["DEVELOPMENT"],
+    "directCoreAccess": false,
+    "credentialReference": {
+      "required": true,
+      "referenceScheme": "hub-keyid",
+      "rotationExpectation": "ROTATE_ON_COMPROMISE",
+      "secretMaterial": false
+    },
+    "killSwitch": {
+      "required": true,
+      "scope": "ENVIRONMENT",
+      "scopeRef": "DEVELOPMENT"
+    },
+    "isReferenceAdapter": false,
+    "note": "A synthetic DEVELOPMENT-only testing identity. It is NOT a reference adapter and is NOT part of REFERENCE_MANIFESTS; the production reference manifests still omit DEVELOPMENT. It is a declaration of intent, not an approval."
+  },
+  "evidenceExchange": {
+    "direction": "ARMA_API_HUB -> QUALIVANTA (evidence references + digests); QUALIVANTA -> ARMA_API_HUB (verified results, defect verification, release assurance)",
+    "transport": {
+      "httpPath": null,
+      "httpPathRule": "No HTTP path, base URL or environment is declared by this contract. A concrete contract must be owner-confirmed by the QUALIVANTA PM before the Hub will call it. No default path is assumed and no direct database access is permitted.",
+      "failClosed": true
+    },
+    "referencesAndDigestsOnly": true,
+    "rawEvidencePayloadsAllowed": false,
+    "evidenceClasses": ["IN_PROCESS", "CONTRACT", "MOCKED", "LIVE", "BLOCKED"],
+    "evidenceClassRule": "Every exchanged result carries exactly one evidence class so simulated, mocked, in-process and live interoperability evidence are never conflated. IN_PROCESS and MOCKED are never reported as LIVE; BLOCKED is never reported as PASS.",
+    "resultStatusVocabulary": ["PASS", "FAIL", "BLOCKED", "NOT_EXECUTED", "SKIPPED"],
+    "resultStatusRule": "Closed vocabulary. A BLOCKED or NOT_EXECUTED result is never transmitted as, or promoted to, PASS.",
+    "verificationResults": ["PASS", "FAIL", "ERROR", "PENDING", "BLOCKED", "NOT_APPLICABLE"],
+    "verificationResultRule": "A verification outcome only — never a compliance state.",
+    "handoffStates": [
+      "PREPARED",
+      "SENT",
+      "ACKNOWLEDGED",
+      "ACCEPTED_FOR_REVIEW",
+      "REJECTED",
+      "CLOSED"
+    ],
+    "evidenceReferencesStayProposed": true,
+    "evidenceManifest": {
+      "manifestVersion": "1.0.0",
+      "source": "tests/certification/live/manifest.ts",
+      "requiredFields": [
+        "manifestVersion",
+        "runId",
+        "repository",
+        "commit",
+        "environment",
+        "deployment",
+        "generatedAt",
+        "evidence",
+        "redaction"
+      ],
+      "evidenceFields": ["file", "sha256", "bytes", "recordCount"],
+      "redactionFields": ["secretCount", "valuesDisclosed"],
+      "hashAlgorithm": "SHA-256",
+      "evidenceHash": "sha256 over the exact redacted JSONL bytes on disk (evidence.sha256)",
+      "manifestDigest": "deterministic SHA-256 over the canonical JSON of the manifest (manifestDigest)"
+    },
+    "redaction": {
+      "valueBased": true,
+      "valuesDisclosed": false,
+      "disclosesSecretCountOnly": true,
+      "recheckedBeforeWrite": true
+    },
+    "commitIdentity": {
+      "repository": "thefsts/arma-api-hub",
+      "commitFormat": "full 40-character SHA (never a branch name alone)",
+      "rule": "Results are only meaningful against an exact commit; a mutable ref is insufficient."
+    },
+    "environmentIdentity": {
+      "environment": "DEVELOPMENT",
+      "deployment": "merry-mockingbird-631",
+      "productionTargeting": false,
+      "rule": "No QA run targets production; no production data, customer data or production credentials are used. The live harness refuses any non-DEVELOPMENT environment or production-looking host."
+    },
+    "authoritySplit": {
+      "qualivantaOwns": [
+        "software test results",
+        "automated QA",
+        "evidence verification",
+        "defect verification",
+        "release assurance",
+        "production verification",
+        "GOLD certification"
+      ],
+      "apiHubOwns": [
+        "integration test targets",
+        "redacted test evidence",
+        "operational contract verification"
+      ],
+      "rule": "The API Hub must not independently issue GOLD or compliance certification. Health/readiness carries complianceClaim: NONE and certificationClaim: NONE."
+    },
+    "preservedExistingBridge": "The existing direct QUALIVANTA-REGIVANTA Bridge V1 is preserved unchanged; the API Hub does not sit between QUALIVANTA and REGIVANTA and does not intercept, proxy or re-route that bridge."
+  },
+  "honestyInvariants": [
+    "PASS != COMPLIANT",
+    "READY != CERTIFIED",
+    "VERIFIED != CERTIFIED",
+    "BLOCKED != PASS",
+    "NOT_EXECUTED != PASS",
+    "IN_PROCESS != LIVE",
+    "MOCKED != LIVE",
+    "ACCEPTED != COMPLETED"
+  ],
+  "receivingSideBlockers": [
+    {
+      "id": "QUALIVANTA-28-EVIDENCE-EXCHANGE",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "QUALIVANTA must publish an evidence-ingestion contract that verifies the evidence sha256 and accepts references + digests only (no raw evidence payloads)."
+    },
+    {
+      "id": "QUALIVANTA-28-EXECUTION-REFERENCE",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "QUALIVANTA must supply an execution-reference schema that accepts repository + commit + run identity and returns a stable execution ID."
+    },
+    {
+      "id": "QUALIVANTA-28-RESULT-EXCHANGE",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "QUALIVANTA must supply a verified-result endpoint/schema and confirm that QUALIVANTA — not the API Hub — records the authoritative result."
+    },
+    {
+      "id": "QUALIVANTA-28-INTEGRATION-HEALTH",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "detail": "QUALIVANTA must supply an integration-health endpoint/contract for the API Hub <-> QUALIVANTA integration (operational signal, not a compliance claim)."
+    }
+  ],
+  "whatThisLaneDidNotDo": [
+    "Did not invent a QUALIVANTA endpoint, path, scope, issuer or key.",
+    "Did not read or write the QUALIVANTA database directly.",
+    "Did not fabricate a QUALIVANTA contract, certification or GOLD status.",
+    "Did not relax any production reference manifest to add DEVELOPMENT.",
+    "Did not duplicate QUALIVANTA QA, evidence verification or certification authority.",
+    "Did not activate any product, deploy or spend."
+  ],
+  "lastReviewed": "2026-12-23",
+  "reviewedAgainst": {
+    "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
+    "qualivantaMain": null
+  }
+}

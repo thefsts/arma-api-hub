@@ -1,0 +1,19 @@
+{
+  "manifestVersion": "1.0.0",
+  "runId": "chat4-final-candidate-356822c",
+  "repository": "thefsts/arma-api-hub",
+  "commit": "356822c8b81d073ec01d30f400fddd20cea48dd9",
+  "environment": "DEVELOPMENT",
+  "deployment": "non-production-logical (no live deployment executed)",
+  "generatedAt": "2026-12-22T23:12:51.614Z",
+  "evidence": {
+    "file": "docs/qa/evidence/evidence-356822c.jsonl",
+    "sha256": "fabfd3a21ff2cff3e1a00c8fc613a3f7bd9e48fd6f0e4ac4c802647732508b61",
+    "bytes": 5452,
+    "recordCount": 42
+  },
+  "redaction": {
+    "secretCount": 0,
+    "valuesDisclosed": false
+  }
+}

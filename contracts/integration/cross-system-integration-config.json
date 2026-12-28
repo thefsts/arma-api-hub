@@ -1,0 +1,279 @@
+{
+  "contractId": "FSTS-ARMA-API-HUB-CROSS-SYSTEM-INTEGRATION-CONFIG",
+  "contractVersion": "1.0.0",
+  "referenceDate": "2026-12-23",
+  "recordStatus": "DERIVED_FROM_EXISTING_HUB_CONTRACTS_AND_VERIFIED_UPSTREAM_REFS",
+  "authority": "ARMA_API_HUB (Hub side only — no authority over any counterpart system)",
+  "description": "Single machine-readable index of the Hub's cross-system integration configuration: the three authoritative counterpart contracts, the identifier conventions, the environment/identity bindings, and the consolidated receiving-side blocker + owner table. This file adds no new endpoint, scope, identity or authority; it only references artifacts that already exist in this repository.",
+  "architecturalRule": "PRODUCT -> GOVERNED PRODUCT CLIENT (SDK) -> ARMA API HUB -> COMPLIANCE CORE",
+  "reviewedAgainst": {
+    "hubMain": "7b07b89f142d272c72abf4356b58b5ddc6d78e9f",
+    "convergenceCandidate": "44e0f6289b53bfadd1c97a16d4b92c1a043410af",
+    "pr10Head": "e9f5cc3f9cc5544d0f8244d77996ee166c3ebd4c",
+    "complianceCoreMain": "71221103e6005f6d6090ebec9efbcfd4cb9b1b3f",
+    "complianceCorePinnedRegistry": "c7ac04b2d40624bef1742f819a9f7eee43e3d12c",
+    "aiHubMain": "ecec63b3116ef7ee839d81adb2150fc9cdf4b953",
+    "qualivantaMain": null,
+    "regivantaMain": null
+  },
+  "counterpartContracts": [
+    {
+      "system": "FSTS_COMPLIANCE_CORE",
+      "contractId": "FSTS-ARMA-API-HUB-CORE-INVOCATION",
+      "contractVersion": "1.0.0",
+      "path": "contracts/compliance-core/core-invocation-contract.json",
+      "invocationSurface": "CONVEX_SERVICE_FUNCTION",
+      "httpEndpointsDeclared": false,
+      "declaredHttpPaths": [],
+      "entrypointCount": 6,
+      "liveInteroperability": "NOT PROVEN",
+      "confirmationState": "PARTIALLY_CONFIRMED_FAIL_CLOSED",
+      "blockerIds": [
+        "CORE-46-DEPLOYMENT",
+        "CORE-46-AUTH-CONFIRM",
+        "CORE-46-CREDENTIAL-RESOLUTION",
+        "CORE-46-RECEIPT-KEY"
+      ]
+    },
+    {
+      "system": "FSTS_AI_HUB",
+      "contractId": "FSTS-ARMA-API-HUB-AI-HUB-CONNECTOR",
+      "contractVersion": "1.0.0",
+      "path": "contracts/ai-hub/ai-hub-connector-contract.json",
+      "invocationSurface": "HUB_GOVERNED_INGRESS",
+      "hubGovernedIngressPath": "/v1/dispatch",
+      "discrepancyStatus": "EVIDENCE_RESOLVED_PENDING_OWNER_CONFIRMATION",
+      "liveInteroperability": "NOT PROVEN",
+      "blockerIds": [
+        "AIHUB-10-CONNECTOR-CONTRACT",
+        "AIHUB-10-ISSUER-KEY-ROTATION",
+        "AIHUB-10-SERVICE-IDENTITY",
+        "AIHUB-10-OPERATION-NAMES"
+      ]
+    },
+    {
+      "system": "QUALIVANTA",
+      "contractId": "FSTS-ARMA-API-HUB-QUALIVANTA-DEVELOPMENT-EVIDENCE-EXCHANGE",
+      "contractVersion": "1.0.0",
+      "path": "contracts/governed-product/synthetic-identities/qualivanta-development.evidence-exchange.json",
+      "invocationSurface": "EVIDENCE_EXCHANGE",
+      "httpEndpointsDeclared": false,
+      "declaredHttpPaths": [],
+      "scope": "DEVELOPMENT_ONLY",
+      "liveInteroperability": "NOT PROVEN",
+      "blockerIds": [
+        "QUALIVANTA-28-EVIDENCE-EXCHANGE",
+        "QUALIVANTA-28-EXECUTION-REFERENCE",
+        "QUALIVANTA-28-RESULT-EXCHANGE",
+        "QUALIVANTA-28-INTEGRATION-HEALTH"
+      ]
+    }
+  ],
+  "supportingDocuments": {
+    "identifierConventions": "docs/integration/IDENTIFIER-CONVENTIONS.md",
+    "aiHubReconciliation": "docs/integration/AI-HUB-RECONCILIATION.md",
+    "ecosystemIntegrationMatrix": "docs/integration/ECOSYSTEM-INTEGRATION-MATRIX.md",
+    "crossSystemContractReconciliation": "docs/design/phase9-cross-system-interop/CONTRACT-RECONCILIATION.md",
+    "convergenceHandoff": "docs/integration/PHASE9-CONVERGENCE-HANDOFF-PR8-TO-PR10.md",
+    "qualivantaIntegrationRequirements": "docs/qa/QUALIVANTA-INTEGRATION-REQUIREMENTS.md",
+    "crossSystemHandoff": "docs/integration/CROSS-SYSTEM-INTEGRATION-HANDOFF.md"
+  },
+  "identifierConventions": {
+    "tenantId": {
+      "schema": "opaqueIdSchema",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{2,127}$",
+      "note": "Opaque tenant identifier; the Hub never derives a tenant from a product or service id."
+    },
+    "serviceIdentityId": {
+      "schema": "serviceIdSchema",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,63}$",
+      "note": "Hub-side routing identity; equals manifest.hubRoute.routingIdentity."
+    },
+    "productId": {
+      "schema": "productId",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,63}$",
+      "note": "Product identifier; equals manifest.productId; globally unique across reference manifests."
+    },
+    "environment": {
+      "schema": "environmentSchema",
+      "enum": ["DEVELOPMENT", "PREVIEW", "PRODUCTION"],
+      "note": "Must equal the environment declared by the Hub endpoint the request is sent to."
+    },
+    "correlationId": {
+      "schema": "correlationIdSchema",
+      "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+    },
+    "idempotencyKey": {
+      "schema": "idempotencyKeySchema",
+      "pattern": "^[A-Za-z0-9_-]{8,128}$"
+    },
+    "nonce": {
+      "schema": "nonceSchema",
+      "pattern": "^[A-Za-z0-9_-]{20,128}$"
+    },
+    "timestamp": {
+      "schema": "timestampSchema",
+      "pattern": "^\\d{1,16}$"
+    },
+    "sha256Hex": {
+      "schema": "sha256HexSchema",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "declaredIdentities": [
+    {
+      "productId": "arma-system-360",
+      "serviceIdentityId": "svc-arma-system-360",
+      "environments": ["PREVIEW", "PRODUCTION"],
+      "manifest": "contracts/governed-product/reference-adapters/arma-system-360.manifest.json"
+    },
+    {
+      "productId": "arma-law-shield",
+      "serviceIdentityId": "svc-lawshield-compliance-assurance",
+      "environments": ["PRODUCTION"],
+      "manifest": "contracts/governed-product/reference-adapters/lawshield.manifest.json"
+    },
+    {
+      "productId": "patches",
+      "serviceIdentityId": "svc-patches-compliance-signals",
+      "environments": ["PRODUCTION"],
+      "manifest": "contracts/governed-product/reference-adapters/patches.manifest.json"
+    },
+    {
+      "productId": "qualivanta",
+      "serviceIdentityId": "svc-qualivanta-verification",
+      "environments": ["PREVIEW", "PRODUCTION"],
+      "manifest": "contracts/governed-product/reference-adapters/qualivanta.manifest.json"
+    },
+    {
+      "productId": "regivanta",
+      "serviceIdentityId": "svc-regivanta-operations",
+      "environments": ["PREVIEW", "PRODUCTION"],
+      "manifest": "contracts/governed-product/reference-adapters/regivanta.manifest.json"
+    },
+    {
+      "productId": "qualivanta-development",
+      "serviceIdentityId": "svc-qualivanta-development",
+      "environments": ["DEVELOPMENT"],
+      "manifest": "contracts/governed-product/synthetic-identities/qualivanta-development.manifest.json"
+    }
+  ],
+  "environmentBindings": {
+    "DEVELOPMENT": {
+      "convexDeployment": "merry-mockingbird-631",
+      "convexProject": "arma-api-hub",
+      "convexTeam": "ARMA",
+      "productionDeployed": false,
+      "sanctionedForLiveInterop": false
+    },
+    "PREVIEW": {
+      "sanctionedForLiveInterop": false
+    },
+    "PRODUCTION": {
+      "sanctionedForLiveInterop": false
+    }
+  },
+  "honestyInvariants": [
+    "ACCEPTED is not COMPLETED: a signed receipt with status ACCEPTED records that the Hub accepted a request for governed delivery, never that the operation completed.",
+    "No invented endpoints: every declared transport path is either present in Hub code or explicitly null with a fail-closed rule.",
+    "No competing SDKs: the governed product client is the only supported product egress; the Hub owns the only Core transport.",
+    "No direct cross-system database access: no system reads another system's database; all exchange is via versioned contracts.",
+    "Unsupported operations fail closed: unconfirmed routes, issuers, keys and paths fail closed rather than guessing.",
+    "Live interoperability is NOT PROVEN for any counterpart until its receiving-side blockers are confirmed by its owner."
+  ],
+  "receivingSideBlockers": [
+    {
+      "id": "CORE-46-DEPLOYMENT",
+      "system": "FSTS_COMPLIANCE_CORE",
+      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm the sanctioned Core deployment target and the sanctioned service-function invocation mechanism for live interoperability."
+    },
+    {
+      "id": "CORE-46-AUTH-CONFIRM",
+      "system": "FSTS_COMPLIANCE_CORE",
+      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm Core-side acceptance of the Hub principal + originatingServiceIdentityId/tenantId audit fields and the approvedOriginatingIdentities binding."
+    },
+    {
+      "id": "CORE-46-CREDENTIAL-RESOLUTION",
+      "system": "FSTS_COMPLIANCE_CORE",
+      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm the credential-reference resolution mechanism (credentialReferences table + out-of-band secret) and rotation procedure."
+    },
+    {
+      "id": "CORE-46-RECEIPT-KEY",
+      "system": "FSTS_COMPLIANCE_CORE",
+      "owner": "Compliance Core PM (FSTS-COMPLIANCE-CORE#46 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm the live Core receipt issuer, key id and overlapping rotation procedure (fixtures use synthetic material only)."
+    },
+    {
+      "id": "AIHUB-10-CONNECTOR-CONTRACT",
+      "system": "FSTS_AI_HUB",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Formal agreement that POST /v1/dispatch is the authoritative governed ingress and reconciliation of the existing AI Hub /v1/operations client connector to it."
+    },
+    {
+      "id": "AIHUB-10-ISSUER-KEY-ROTATION",
+      "system": "FSTS_AI_HUB",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Supply the AI Hub signed-receipt issuer id, key id and rotation procedure."
+    },
+    {
+      "id": "AIHUB-10-SERVICE-IDENTITY",
+      "system": "FSTS_AI_HUB",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm the AI Hub service identity (routing.destination) and its envelope-verification method for the Hub's service identity."
+    },
+    {
+      "id": "AIHUB-10-OPERATION-NAMES",
+      "system": "FSTS_AI_HUB",
+      "owner": "FSTS AI Hub owner (thefsts/fsts-ai-hub#10 — inaccessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Confirm AI Hub operation names for governed delivery (the Hub declares none)."
+    },
+    {
+      "id": "QUALIVANTA-28-EVIDENCE-EXCHANGE",
+      "system": "QUALIVANTA",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Publish an evidence-ingestion contract that verifies the evidence sha256 and accepts references + digests only (no raw evidence payloads)."
+    },
+    {
+      "id": "QUALIVANTA-28-EXECUTION-REFERENCE",
+      "system": "QUALIVANTA",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Supply an execution-reference schema that accepts repository + commit + run identity and returns a stable execution ID."
+    },
+    {
+      "id": "QUALIVANTA-28-RESULT-EXCHANGE",
+      "system": "QUALIVANTA",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Supply a verified-result endpoint/schema and confirm that QUALIVANTA — not the API Hub — records the authoritative result."
+    },
+    {
+      "id": "QUALIVANTA-28-INTEGRATION-HEALTH",
+      "system": "QUALIVANTA",
+      "owner": "QUALIVANTA PM (thefsts/qualivanta#28 — not accessible from this lane)",
+      "status": "BLOCKED",
+      "requirement": "Supply an integration-health endpoint/contract for the API Hub <-> QUALIVANTA integration (operational signal, not a compliance claim)."
+    }
+  ],
+  "whatThisLaneDidNotDo": [
+    "Did not invent any endpoint, path, scope, identity or authority.",
+    "Did not modify any counterpart repository.",
+    "Did not merge to main or deploy to production.",
+    "Did not claim live interoperability, compliance or certification.",
+    "Did not create a competing SDK or a second Core transport.",
+    "Did not open a direct cross-system database connection."
+  ],
+  "lastReviewed": "2026-12-23"
+}

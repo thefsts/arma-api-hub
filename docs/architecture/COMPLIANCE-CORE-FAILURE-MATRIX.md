@@ -7,7 +7,8 @@
 - Failure vocabularies (both consumed verbatim from Core, never invented):
   - **Internal governed-pipeline codes** — the `API_ERROR_CODES` closed set
     emitted by the authoritative boundary
-    (`convex/lib/apiPipeline.ts` → `runGovernedPipeline`). These are what the
+    (`convex/lib/apiPipeline.ts` → `runGovernedPipeline`, in the **Compliance Core**
+    repository). These are what the
     real pipeline actually throws; the E2E suite asserts them directly.
   - **Published LIVE SERVICE taxonomy** — the 18-code closed set in
     `registry/service/failure-taxonomy.json` (17 mandated + `NOT_FOUND`). This

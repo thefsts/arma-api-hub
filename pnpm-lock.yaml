@@ -74,18 +74,12 @@ importers:
       '@arma/observability':
         specifier: workspace:*
         version: link:../../packages/observability
-      '@arma/policy':
-        specifier: workspace:*
-        version: link:../../packages/policy
       fastify:
         specifier: 5.12.10
         version: 5.12.10
 
   apps/console:
     dependencies:
-      '@arma/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
       '@arma/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -103,24 +97,15 @@ importers:
       '@arma/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@arma/events':
-        specifier: workspace:*
-        version: link:../../packages/events
       '@arma/observability':
         specifier: workspace:*
         version: link:../../packages/observability
-      '@arma/policy':
-        specifier: workspace:*
-        version: link:../../packages/policy
 
   packages/auth:
     dependencies:
       '@arma/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@arma/crypto':
-        specifier: workspace:*
-        version: link:../crypto
 
   packages/compliance-core-client:
     dependencies:

@@ -1,0 +1,15 @@
+repository,visibility,commit_sha,commit_date,last_commit_subject,files_tracked,access_status,notes
+thefsts/arma-api-hub,public,7b07b89f142d272c72abf4356b58b5ddc6d78e9f,2026-12-21 09:28:49 -0600,fix(deps): remediate security advisories on security/dependabot-remediation-dec2026 (#17),256,AVAILABLE,This repository. Control plane. Development Convex deployment merry-mockingbird-631.
+thefsts/fsts-ai-hub,public,ecec63b3116ef7ee839d81adb2150fc9cdf4b953,2026-12-21 09:28:43 -0600,fix(deps): remediate security advisories on security/dependabot-remediation-dec2026 (#13),166,AVAILABLE,AI governance/orchestration. Convex backend. Provider-neutral model gateway.
+thefsts/operon-marketing,public,34a2b969dab6f019ebcacaf4ae3ad9a876c025d0,2026-09-21 19:54:42 -0500,Add Cannabis industry and fix pricing selector clipping,83,AVAILABLE,MARKETING SITE ONLY (Vite+React). Not the OPERON CRM application.
+thefsts/TAYA,public,9f86e0168b2601ef631afbffc6205d63831e2ba8,2026-09-21 19:43:32 -0500,release: promote certified TAYA QA candidate,958,AVAILABLE,TAYA system/dashboard. Convex + Clerk + Square + Resend + OpenAI + OPERON CRM API + reviews providers.
+thefsts/TAYA-Website,public,49525e807b5fedd132811c2896d0d15eaef08899,2026-09-09 21:21:34 +0000,chore(deploy-proof): website-only marker 4,19,AVAILABLE,MARKETING SITE ONLY. Served at fstsclientsystem.com.
+thefsts/young-elevated-sports,public,0601ac8d77d905581211a7693c38c26705bd357c,2026-11-12 17:25:57 +0000,docs: checkpoint 005 preview pricing and photography report,326,AVAILABLE,Next.js on Vercel. Resend email. Candidate mapping to Sports Network (UNCONFIRMED).
+thefsts/arma-partner-api-sandbox,public,75d98130ba26fa44497573eede0dbd3bf887be15,2026-09-09 18:24:54 +0000,docs: stop point 11 report - final sandbox certification,132,AVAILABLE,Reference sandbox. Contains Law Shield and PATCHES partner integration code.
+thefsts/thefsts.github.io,public,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_INSPECTED,Listed in org repo list; org site; not cloned (no control-plane source per REUSE-ASSESSMENT).
+thefsts/arma-system-360,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,Referenced in API Hub product onboarding as productId arma-system-360; repo 404 per REUSE-ASSESSMENT.
+thefsts/arma-lawshield,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,404 per REUSE-ASSESSMENT.
+thefsts/operon-crm,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,404 per REUSE-ASSESSMENT. OPERON CRM application repo inaccessible.
+thefsts/fsts-compliance-core,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,404 per REUSE-ASSESSMENT. Vendored conformance fixture pinned to Core main @ c7ac04b2d40624bef1742f819a9f7eee43e3d12c in API Hub tests.
+thefsts/qualivanta,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,404 per REUSE-ASSESSMENT.
+thefsts/regivanta,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,NOT_FOUND_404,404 per REUSE-ASSESSMENT.
