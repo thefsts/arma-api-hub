@@ -266,6 +266,10 @@ requires an explicit resolution decision:
 
 ## What is not implemented
 
+- **No recovery for delivered-but-unacknowledged entries.** Claims cover only
+  `PENDING` and expired `IN_FLIGHT` rows.
+- **No server-side signature check.** The worker driver verifies the HMAC;
+  `/operations/outbox/ack` trusts any holder of the operations token.
 - **No notification is sent by any runtime path.** The transport is loaded by
   the worker but nothing calls it.
 - **No live outbound HTTP delivery is active.** The driver is tested against a

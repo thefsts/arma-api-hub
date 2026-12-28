@@ -16,8 +16,9 @@
 //     attempt number and the receiver deduplicates on `idempotencyKey`.
 //   * crash after delivery, before attempt -> the re-claim re-delivers with the
 //     SAME `idempotencyKey`, so the receiver must not apply a second effect.
-//   * crash after attempt, before ack    -> the entry is DELIVERED; the ack is
-//     replayed with the same `ackId`/`replayDigest` and is idempotent.
+//   * crash after attempt, before ack    -> the entry stays DELIVERED. It is NOT
+//     re-claimed, so the driver does not replay the ack; the receiver must send
+//     it again or an operator must reconcile it.
 //
 // SAFETY: an ambiguous outcome (timeout, connection reset, 5xx) is classified
 // UNCERTAIN — never CLEAN and never TERMINAL — so the entry is retried with the
