@@ -153,6 +153,18 @@ export const recordUsage = internalMutation({
     if (!Number.isInteger(args.quantity) || args.quantity < 0) {
       fail('VALIDATION_FAILED', 'quantity must be a non-negative integer.');
     }
+    // Idempotency: a replay with the same idempotency key returns the existing
+    // usage record rather than inserting a duplicate measurement. Usage is a
+    // measurement, not a charge, but a replayed dispatch must not inflate it.
+    if (args.idempotencyKey !== undefined) {
+      const existing = await ctx.db
+        .query('apiUsageRecords')
+        .withIndex('by_idempotencyKey', (q) => q.eq('idempotencyKey', args.idempotencyKey))
+        .first();
+      if (existing) {
+        return existing.usageId;
+      }
+    }
     const usageId = newId('usg');
     await ctx.db.insert('apiUsageRecords', {
       usageId,

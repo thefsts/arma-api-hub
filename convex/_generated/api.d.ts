@@ -19,6 +19,7 @@ import type * as connectors from "../connectors.js";
 import type * as contracts from "../contracts.js";
 import type * as costControls from "../costControls.js";
 import type * as costEvents from "../costEvents.js";
+import type * as costGuard from "../costGuard.js";
 import type * as costOptimization from "../costOptimization.js";
 import type * as costVendors from "../costVendors.js";
 import type * as credentials from "../credentials.js";
@@ -71,6 +72,7 @@ declare const fullApi: ApiFromModules<{
   contracts: typeof contracts;
   costControls: typeof costControls;
   costEvents: typeof costEvents;
+  costGuard: typeof costGuard;
   costOptimization: typeof costOptimization;
   costVendors: typeof costVendors;
   credentials: typeof credentials;

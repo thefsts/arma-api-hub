@@ -29,6 +29,7 @@ import {
 import { writeAuditEvent, isAuthorizationDenial, errorCode } from './lib/audit';
 import { fail } from './lib/errors';
 import { newId } from './lib/ids';
+import { billingPeriodFromEpochMs } from './lib/cost';
 import {
   decideRouting,
   isOnboardingState,
@@ -58,26 +59,8 @@ const productOnboardingDoc = v.object({
   updatedAt: v.number(),
 });
 
-/**
- * Derive the `YYYY-MM` billing period from an epoch-ms instant using pure
- * arithmetic (no `Date`), so the routing query stays deterministic.
- */
-function billingPeriodFromEpochMs(ms: number): string {
-  const days = Math.floor(ms / 86_400_000);
-  // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-  const z = days + 719468;
-  const era = Math.floor(z / 146097);
-  const doe = z - era * 146097;
-  const yoe = Math.floor(
-    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365,
-  );
-  const y = yoe + era * 400;
-  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
-  const mp = Math.floor((5 * doy + 2) / 153);
-  const month = mp + (mp < 10 ? 3 : -9);
-  const year = y + (month <= 2 ? 1 : 0);
-  return `${year}-${String(month).padStart(2, '0')}`;
-}
+// The billing-period helper lives in `lib/cost.ts` so the routing gate and the
+// governed-dispatch cost guard derive the period through one implementation.
 
 /**
  * True when an existing onboarding carries exactly the governed fields a

@@ -660,6 +660,30 @@ http.route({
       );
     }
 
+    // Cost & rate controls (Phase 1A item 10). A routing ALLOW is not yet a
+    // dispatch ALLOW: consume the service's rate-limit window, quota, spending
+    // limit and budget for the connectors behind this routing identity. A denial
+    // is returned as a bounded disposition (rate limit -> CLEAN_RETRYABLE;
+    // spend/quota/budget -> HELD) so the accepted job is preserved and never
+    // consumes retry budget. Only an ALLOW reaches the guard.
+    const routingAllowed = (decision as { allowed?: unknown }).allowed === true;
+    if (routingAllowed) {
+      const guard = await ctx.runMutation(internal.costGuard.enforceGovernedDispatch, {
+        serviceId: values['hubRoutingIdentity'] as string,
+        now: serverNow,
+      });
+      if (!guard.allowed) {
+        return jsonResponse(
+          {
+            allowed: false,
+            code: guard.code ?? 'COST_CONTROL_DENIED',
+            disposition: guard.disposition ?? 'HELD',
+          },
+          200,
+        );
+      }
+    }
+
     return jsonResponse(decision, 200);
   }),
 });
@@ -710,6 +734,16 @@ http.route({
         keyId,
         bodyHash,
         ...(receiptId !== undefined ? { receiptId } : {}),
+      });
+      // Post-dispatch cost & usage recording (Phase 1A item 10). A recorded
+      // receipt means the dispatch was delivered and acknowledged. Record usage
+      // and (when an active vendor price exists) a cost event keyed by the
+      // request identity, so a replayed dispatch is idempotent and can never
+      // double-charge. `eventId` is the signed request id.
+      await ctx.runMutation(internal.costGuard.recordGovernedDispatchUsage, {
+        requestId: eventId,
+        serviceId,
+        now: Date.now(),
       });
       return jsonResponse({ receiptId: id }, 200);
     } catch {
