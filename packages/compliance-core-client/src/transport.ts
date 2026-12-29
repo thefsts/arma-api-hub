@@ -183,9 +183,10 @@ export function boundedCoreError(code: string, message?: string, requestId?: str
 export function classifyCoreErrorBody(body: unknown, requestId: string): ApiError {
   if (body && typeof body === 'object') {
     const record = body as Record<string, unknown>;
-    const raw = typeof record.errorMessage === 'string' ? record.errorMessage : '';
+    const raw = typeof record['errorMessage'] === 'string' ? record['errorMessage'] : '';
     const match = /(?:ValidationError|Error):\s*([A-Z][A-Z0-9_]{2,63})/.exec(raw);
-    if (match) return boundedCoreError(match[1], undefined, requestId);
+    const code = match?.[1];
+    if (code) return boundedCoreError(code, undefined, requestId);
     if (/not authenticated/i.test(raw)) {
       return boundedCoreError('UNAUTHENTICATED', 'core refused the caller', requestId);
     }
