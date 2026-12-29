@@ -804,6 +804,7 @@ export {
   boundedCoreError,
   classifyCoreErrorBody,
   createComplianceCoreTransport,
+  parseServiceEnvelope,
   TransportConfigError,
   type ComplianceCoreTransportConfig,
   type ComplianceCoreTransportDeps,
