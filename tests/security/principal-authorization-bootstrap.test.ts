@@ -313,7 +313,9 @@ describe('principal-authorization reads — authorization gating', () => {
     await seedGlobalAdmin(t);
     const forged = t.withIdentity(identity(GLOBAL_ADMIN, 'https://evil.example.invalid'));
     await expect(
-      forged.query(internal.principalAuthorizations.getByPrincipalId, { principalId: GLOBAL_ADMIN }),
+      forged.query(internal.principalAuthorizations.getByPrincipalId, {
+        principalId: GLOBAL_ADMIN,
+      }),
     ).rejects.toThrow(/UNAUTHENTICATED|FORBIDDEN/i);
   });
 
@@ -321,9 +323,9 @@ describe('principal-authorization reads — authorization gating', () => {
     const t = setup();
     await seedGlobalAdmin(t);
     const stranger = t.withIdentity(identity('stranger'));
-    await expect(
-      stranger.query(internal.principalAuthorizations.list, {}),
-    ).rejects.toThrow(/FORBIDDEN/i);
+    await expect(stranger.query(internal.principalAuthorizations.list, {})).rejects.toThrow(
+      /FORBIDDEN/i,
+    );
   });
 
   it('denies a principal whose binding is SUSPENDED or REVOKED', async () => {
@@ -414,6 +416,8 @@ describe('principal-authorization bootstrap — end-to-end authorization effect'
     });
     // `service` is not one of the roles permitted to enumerate bindings.
     const svc = t.withIdentity(identity('svc-scoped'));
-    await expect(svc.query(internal.principalAuthorizations.list, {})).rejects.toThrow(/FORBIDDEN/i);
+    await expect(svc.query(internal.principalAuthorizations.list, {})).rejects.toThrow(
+      /FORBIDDEN/i,
+    );
   });
 });
