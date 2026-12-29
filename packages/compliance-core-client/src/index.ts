@@ -793,3 +793,19 @@ export interface ComplianceCoreTransport {
   /** Connector health for the Compliance Core connection. */
   health(): Promise<TransportHealth>;
 }
+
+// ---------------------------------------------------------------------------
+// HTTP transport adapter (Batch 009 Addendum 019 · P2)
+// ---------------------------------------------------------------------------
+// Realizes the ComplianceCoreTransport interface above against the Core's
+// governed service entry point. Transport-only; never decides compliance.
+export {
+  assertTransportConfig,
+  boundedCoreError,
+  classifyCoreErrorBody,
+  createComplianceCoreTransport,
+  TransportConfigError,
+  type ComplianceCoreTransportConfig,
+  type ComplianceCoreTransportDeps,
+  type CoreEnvironment,
+} from './transport.ts';
