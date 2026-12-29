@@ -39,7 +39,11 @@ const gateReady =
 
 test(
   'live: health maps the real Core health report',
-  { skip: gateReady ? false : 'live-development gate not enabled / service identity not provisioned' },
+  {
+    skip: gateReady
+      ? false
+      : 'live-development gate not enabled / service identity not provisioned',
+  },
   async () => {
     const transport = createComplianceCoreTransport({
       baseUrl: BASE_URL,
@@ -56,7 +60,11 @@ test(
 
 test(
   'live: a governed call returns a bounded envelope or a bounded business failure',
-  { skip: gateReady ? false : 'live-development gate not enabled / service identity not provisioned' },
+  {
+    skip: gateReady
+      ? false
+      : 'live-development gate not enabled / service identity not provisioned',
+  },
   async () => {
     const payload = { note: 'synthetic-live-probe' };
     const signed = buildGovernedEnvelope({

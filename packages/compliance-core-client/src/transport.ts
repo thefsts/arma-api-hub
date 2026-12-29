@@ -211,7 +211,11 @@ interface CoreServiceEnvelope {
   readonly auditRef: string | null;
   readonly replay: boolean;
   readonly result: Record<string, unknown> | null;
-  readonly error: { readonly code: string; readonly message: string; readonly retryable: boolean } | null;
+  readonly error: {
+    readonly code: string;
+    readonly message: string;
+    readonly retryable: boolean;
+  } | null;
   readonly retry: { readonly retryable: boolean; readonly code: string | null };
 }
 
@@ -244,13 +248,12 @@ export function parseServiceEnvelope(value: unknown): CoreServiceEnvelope | null
   }
 
   const retryRaw = value['retry'];
-  const retry =
-    isPlainObject(retryRaw)
-      ? {
-          retryable: retryRaw['retryable'] === true,
-          code: typeof retryRaw['code'] === 'string' ? (retryRaw['code'] as string) : null,
-        }
-      : { retryable: false, code: null };
+  const retry = isPlainObject(retryRaw)
+    ? {
+        retryable: retryRaw['retryable'] === true,
+        code: typeof retryRaw['code'] === 'string' ? (retryRaw['code'] as string) : null,
+      }
+    : { retryable: false, code: null };
 
   return {
     ok,
@@ -328,7 +331,11 @@ export function createComplianceCoreTransport(
           );
         }
       } catch {
-        return boundedCoreError('DESTINATION_INVALID', 'response URL is not parseable', correlationId);
+        return boundedCoreError(
+          'DESTINATION_INVALID',
+          'response URL is not parseable',
+          correlationId,
+        );
       }
     }
     return null;
@@ -371,7 +378,11 @@ export function createComplianceCoreTransport(
       if (!isPlainObject(parsed)) {
         return {
           ok: false as const,
-          error: boundedCoreError('MALFORMED_RESPONSE', 'core returned a non-object envelope', correlationId),
+          error: boundedCoreError(
+            'MALFORMED_RESPONSE',
+            'core returned a non-object envelope',
+            correlationId,
+          ),
         };
       }
       const record = parsed as Record<string, unknown>;
@@ -381,7 +392,11 @@ export function createComplianceCoreTransport(
       if (record['status'] !== 'success') {
         return {
           ok: false as const,
-          error: boundedCoreError('MALFORMED_RESPONSE', 'core returned an unknown status', correlationId),
+          error: boundedCoreError(
+            'MALFORMED_RESPONSE',
+            'core returned an unknown status',
+            correlationId,
+          ),
         };
       }
       // Convex success: the value MUST be a recognizable Core service envelope.
@@ -403,11 +418,7 @@ export function createComplianceCoreTransport(
         const message = serviceEnvelope.error?.message || undefined;
         const retryable =
           serviceEnvelope.retry.retryable === true || serviceEnvelope.error?.retryable === true;
-        const err = boundedCoreError(
-          code,
-          message,
-          serviceEnvelope.requestId ?? correlationId,
-        );
+        const err = boundedCoreError(code, message, serviceEnvelope.requestId ?? correlationId);
         // The Core's own retryability wins for known retryable classes.
         return {
           ok: false as const,
@@ -451,7 +462,11 @@ export function createComplianceCoreTransport(
       if (typeof secret !== 'string' || secret.length === 0) {
         return {
           ok: false,
-          error: boundedCoreError('CREDENTIAL_UNKNOWN', 'credential reference unresolved', signed.correlationId),
+          error: boundedCoreError(
+            'CREDENTIAL_UNKNOWN',
+            'credential reference unresolved',
+            signed.correlationId,
+          ),
           retryable: false,
         };
       }
@@ -463,7 +478,11 @@ export function createComplianceCoreTransport(
       if (expected !== suppliedSignature) {
         return {
           ok: false,
-          error: boundedCoreError('SIGNATURE_INVALID', 'envelope signature does not match', signed.correlationId),
+          error: boundedCoreError(
+            'SIGNATURE_INVALID',
+            'envelope signature does not match',
+            signed.correlationId,
+          ),
           retryable: false,
         };
       }
@@ -503,7 +522,11 @@ export function createComplianceCoreTransport(
       } catch {
         return {
           ok: false,
-          error: boundedCoreError('MALFORMED_PAYLOAD', 'governed body is not JSON', signed.correlationId),
+          error: boundedCoreError(
+            'MALFORMED_PAYLOAD',
+            'governed body is not JSON',
+            signed.correlationId,
+          ),
           retryable: false,
         };
       }
@@ -548,7 +571,11 @@ export function createComplianceCoreTransport(
         const response = await fetchImpl(`${config.baseUrl}/api/query`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ path: 'service:complianceServiceHealth', args: {}, format: 'json' }),
+          body: JSON.stringify({
+            path: 'service:complianceServiceHealth',
+            args: {},
+            format: 'json',
+          }),
           signal: controller.signal,
           redirect: 'error',
         });

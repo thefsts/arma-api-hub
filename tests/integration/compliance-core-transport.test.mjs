@@ -136,10 +136,22 @@ function config(overrides = {}) {
 // --- configuration ---------------------------------------------------------
 
 test('config: an https origin, a service identity and a secret resolver are required', () => {
-  assert.throws(() => assertTransportConfig(config({ baseUrl: 'http://insecure.example' })), TransportConfigError);
-  assert.throws(() => assertTransportConfig(config({ baseUrl: 'https://x.example/path' })), TransportConfigError);
-  assert.throws(() => assertTransportConfig(config({ serviceIdentityId: '' })), TransportConfigError);
-  assert.throws(() => assertTransportConfig(config({ resolveSecret: 'not-a-function' })), TransportConfigError);
+  assert.throws(
+    () => assertTransportConfig(config({ baseUrl: 'http://insecure.example' })),
+    TransportConfigError,
+  );
+  assert.throws(
+    () => assertTransportConfig(config({ baseUrl: 'https://x.example/path' })),
+    TransportConfigError,
+  );
+  assert.throws(
+    () => assertTransportConfig(config({ serviceIdentityId: '' })),
+    TransportConfigError,
+  );
+  assert.throws(
+    () => assertTransportConfig(config({ resolveSecret: 'not-a-function' })),
+    TransportConfigError,
+  );
   assert.doesNotThrow(() => assertTransportConfig(config()));
 });
 
@@ -151,21 +163,36 @@ test('config: baseUrl must bind to the configured deployment name exactly', () =
   );
   // A non-convex host is rejected even if it is https.
   assert.throws(
-    () => assertTransportConfig(config({ baseUrl: 'https://dusty-kookabura-339.example.com', deploymentName: 'dusty-kookabura-339' })),
+    () =>
+      assertTransportConfig(
+        config({
+          baseUrl: 'https://dusty-kookabura-339.example.com',
+          deploymentName: 'dusty-kookabura-339',
+        }),
+      ),
     TransportConfigError,
   );
 });
 
 test('config: a production Core transport requires explicit opt-in', () => {
-  assert.throws(() => assertTransportConfig(config({ environment: 'production' })), TransportConfigError);
-  assert.doesNotThrow(() => assertTransportConfig(config({ environment: 'production', allowProduction: true })));
+  assert.throws(
+    () => assertTransportConfig(config({ environment: 'production' })),
+    TransportConfigError,
+  );
+  assert.doesNotThrow(() =>
+    assertTransportConfig(config({ environment: 'production', allowProduction: true })),
+  );
 });
 
 // --- fail-closed before the request leaves the Hub -------------------------
 
 test('forward: an unresolved credential reference fails closed and sends nothing', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
-  const transport = createComplianceCoreTransport(config({ resolveSecret: async () => null }), { fetchImpl });
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
+  const transport = createComplianceCoreTransport(config({ resolveSecret: async () => null }), {
+    fetchImpl,
+  });
   const result = await transport.forward(envelope(), JSON.stringify(PAYLOAD));
   assert.equal(result.ok, false);
   assert.equal(result.error.error, 'CREDENTIAL_UNKNOWN');
@@ -175,7 +202,9 @@ test('forward: an unresolved credential reference fails closed and sends nothing
 });
 
 test('forward: a signature that does not match the envelope is rejected locally', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const tampered = { ...envelope(), signature: 'a'.repeat(64) };
   const result = await transport.forward(tampered, JSON.stringify(PAYLOAD));
@@ -186,16 +215,23 @@ test('forward: a signature that does not match the envelope is rejected locally'
 });
 
 test('forward: an envelope for another environment is rejected locally', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
-  const result = await transport.forward(envelope({ environment: 'production' }), JSON.stringify(PAYLOAD));
+  const result = await transport.forward(
+    envelope({ environment: 'production' }),
+    JSON.stringify(PAYLOAD),
+  );
   assert.equal(result.ok, false);
   assert.equal(result.error.error, 'ENVIRONMENT_MISMATCH');
   assert.equal(calls.length, 0);
 });
 
 test('forward: an envelope signed for another service identity is rejected locally', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const result = await transport.forward(
     envelope({ serviceIdentityId: 'si-some-other-identity' }),
@@ -208,7 +244,9 @@ test('forward: an envelope signed for another service identity is rejected local
 });
 
 test('forward: a non-JSON governed body is rejected locally', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const result = await transport.forward(envelope(), 'not json');
   assert.equal(result.ok, false);
@@ -217,7 +255,9 @@ test('forward: a non-JSON governed body is rejected locally', async () => {
 });
 
 test('forward: a body that does not hash to the signed payloadHash is rejected locally', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const signed = envelope();
   const result = await transport.forward(signed, JSON.stringify({ note: 'tampered' }));
@@ -233,7 +273,9 @@ test('forward: a body that does not hash to the signed payloadHash is rejected l
 // --- forwarding ------------------------------------------------------------
 
 test('forward: posts the signed envelope to the Core governed service entry point', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const signed = envelope();
   const result = await transport.forward(signed, JSON.stringify(PAYLOAD));
@@ -254,7 +296,9 @@ test('forward: posts the signed envelope to the Core governed service entry poin
 });
 
 test('forward: the adapter never re-signs, rewrites or widens the envelope', async () => {
-  const { calls, fetchImpl } = recordingFetch(() => jsonResponse(convexSuccess(coreServiceResponse())));
+  const { calls, fetchImpl } = recordingFetch(() =>
+    jsonResponse(convexSuccess(coreServiceResponse())),
+  );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const signed = envelope();
   await transport.forward(signed, JSON.stringify(PAYLOAD));
@@ -320,7 +364,10 @@ test('forward: a NOT_FOUND business failure maps to NOT_FOUND and is not retryab
 
 test('forward: a Core UNAUTHENTICATED error maps to a bounded, non-retryable error', async () => {
   const { fetchImpl } = recordingFetch(() =>
-    jsonResponse({ status: 'error', errorMessage: 'Uncaught ValidationError: caller is not authenticated\n at ...' }),
+    jsonResponse({
+      status: 'error',
+      errorMessage: 'Uncaught ValidationError: caller is not authenticated\n at ...',
+    }),
   );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const result = await transport.forward(envelope(), JSON.stringify(PAYLOAD));
@@ -333,7 +380,10 @@ test('forward: a Core UNAUTHENTICATED error maps to a bounded, non-retryable err
 
 test('forward: a Core ArgumentValidationError maps to MALFORMED_PAYLOAD', async () => {
   const { fetchImpl } = recordingFetch(() =>
-    jsonResponse({ status: 'error', errorMessage: 'ArgumentValidationError: Object contains extra field' }),
+    jsonResponse({
+      status: 'error',
+      errorMessage: 'ArgumentValidationError: Object contains extra field',
+    }),
   );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const result = await transport.forward(envelope(), JSON.stringify(PAYLOAD));
@@ -446,7 +496,11 @@ test('forward: a 3xx redirect from the Core is refused', async () => {
 
 test('forward: a response from a host other than the bound deployment is refused', async () => {
   const { fetchImpl } = recordingFetch(() =>
-    jsonResponse(convexSuccess(coreServiceResponse()), 200, 'https://wry-starling-882.convex.cloud/api/mutation'),
+    jsonResponse(
+      convexSuccess(coreServiceResponse()),
+      200,
+      'https://wry-starling-882.convex.cloud/api/mutation',
+    ),
   );
   const transport = createComplianceCoreTransport(config(), { fetchImpl });
   const result = await transport.forward(envelope(), JSON.stringify(PAYLOAD));
@@ -466,7 +520,10 @@ test('forward: a fetch redirect rejection is mapped to REDIRECT_BLOCKED', async 
 });
 
 test('classify: an unclassified Core error never leaks the raw stack', () => {
-  const error = classifyCoreErrorBody({ status: 'error', errorMessage: 'boom\n at secretFile.ts:1:1' }, 'corr-1');
+  const error = classifyCoreErrorBody(
+    { status: 'error', errorMessage: 'boom\n at secretFile.ts:1:1' },
+    'corr-1',
+  );
   assert.equal(error.error, 'CORE_ERROR');
   assert.equal(error.errorClass, 'DOWNSTREAM');
   assert.equal(JSON.stringify(error).includes('secretFile'), false);
@@ -476,7 +533,10 @@ test('parseServiceEnvelope: rejects shapes that are not the Core contract', () =
   assert.equal(parseServiceEnvelope(null), null);
   assert.equal(parseServiceEnvelope({ outcome: 'ACCEPTED' }), null);
   assert.equal(parseServiceEnvelope({ ok: true, status: 'FAIL' }), null);
-  assert.equal(parseServiceEnvelope({ ok: false, status: 'FAIL', error: { code: 'lowercase' } }), null);
+  assert.equal(
+    parseServiceEnvelope({ ok: false, status: 'FAIL', error: { code: 'lowercase' } }),
+    null,
+  );
   const parsed = parseServiceEnvelope(coreServiceFailure('NOT_FOUND'));
   assert.equal(parsed.ok, false);
   assert.equal(parsed.error.code, 'NOT_FOUND');
@@ -490,9 +550,21 @@ test('health: maps the real Core health report (HEALTHY + schemaVersion)', async
     certificationClaim: 'NONE',
     checkedAt: 1798574215089,
     checks: [
-      { detail: 'every call traverses runGovernedPipeline', name: 'governed-pipeline', status: 'HEALTHY' },
-      { detail: '26 operations projected from the closed catalog', name: 'operation-registry', status: 'HEALTHY' },
-      { detail: '17 mandated bounded failure codes present', name: 'failure-taxonomy', status: 'HEALTHY' },
+      {
+        detail: 'every call traverses runGovernedPipeline',
+        name: 'governed-pipeline',
+        status: 'HEALTHY',
+      },
+      {
+        detail: '26 operations projected from the closed catalog',
+        name: 'operation-registry',
+        status: 'HEALTHY',
+      },
+      {
+        detail: '17 mandated bounded failure codes present',
+        name: 'failure-taxonomy',
+        status: 'HEALTHY',
+      },
       { detail: 'PASS != COMPLIANT enforced', name: 'honesty-guards', status: 'HEALTHY' },
     ],
     complianceClaim: 'NONE',
@@ -501,7 +573,8 @@ test('health: maps the real Core health report (HEALTHY + schemaVersion)', async
     status: 'HEALTHY',
   };
   const healthy = createComplianceCoreTransport(config(), {
-    fetchImpl: async () => jsonResponse({ status: 'success', value: realReport }, 200, `${BASE_URL}/api/query`),
+    fetchImpl: async () =>
+      jsonResponse({ status: 'success', value: realReport }, 200, `${BASE_URL}/api/query`),
   });
   assert.deepEqual(await healthy.health(), {
     status: 'AVAILABLE',
@@ -511,13 +584,21 @@ test('health: maps the real Core health report (HEALTHY + schemaVersion)', async
 
   const degraded = createComplianceCoreTransport(config(), {
     fetchImpl: async () =>
-      jsonResponse({ status: 'success', value: { ...realReport, status: 'DEGRADED' } }, 200, `${BASE_URL}/api/query`),
+      jsonResponse(
+        { status: 'success', value: { ...realReport, status: 'DEGRADED' } },
+        200,
+        `${BASE_URL}/api/query`,
+      ),
   });
   assert.equal((await degraded.health()).status, 'DEGRADED');
 
   const unhealthy = createComplianceCoreTransport(config(), {
     fetchImpl: async () =>
-      jsonResponse({ status: 'success', value: { ...realReport, status: 'UNHEALTHY' } }, 200, `${BASE_URL}/api/query`),
+      jsonResponse(
+        { status: 'success', value: { ...realReport, status: 'UNHEALTHY' } },
+        200,
+        `${BASE_URL}/api/query`,
+      ),
   });
   assert.equal((await unhealthy.health()).status, 'UNAVAILABLE');
 });
@@ -543,12 +624,18 @@ test('health: fails closed on an unreachable or redirected Core', async () => {
 // --- structural guarantees -------------------------------------------------
 
 test('boundary: the transport adapter never accesses the Core database', () => {
-  const src = readFileSync(join(REPO, 'packages', 'compliance-core-client', 'src', 'transport.ts'), 'utf8');
+  const src = readFileSync(
+    join(REPO, 'packages', 'compliance-core-client', 'src', 'transport.ts'),
+    'utf8',
+  );
   assert.doesNotThrow(() => assertNoDirectCoreDatabaseAccess(src));
 });
 
 test('boundary: the transport adapter embeds no credential material', () => {
-  const src = readFileSync(join(REPO, 'packages', 'compliance-core-client', 'src', 'transport.ts'), 'utf8');
+  const src = readFileSync(
+    join(REPO, 'packages', 'compliance-core-client', 'src', 'transport.ts'),
+    'utf8',
+  );
   assert.equal(/FSTS_API_SECRET_|FSTS_API_REFERENCE_SECRET/.test(src), false);
   assert.equal(/[A-Za-z0-9+/]{40,}={0,2}/.test(src), false);
   // The only credential input is a resolver function.
