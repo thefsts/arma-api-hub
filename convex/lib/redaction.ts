@@ -60,6 +60,9 @@ export const ALLOWED_METADATA_KEYS: ReadonlySet<string> = new Set([
   'action',
   'unitType',
   'quantity',
+  // Names of the authorization-binding fields changed by a governed update
+  // (field names only; never values or secret material).
+  'changedFields',
 ]);
 
 /** Keys that must never appear in metadata, even if allow-listed elsewhere. */
