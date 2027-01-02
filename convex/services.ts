@@ -20,6 +20,7 @@ import {
 } from './lib/authz';
 import { serviceDoc } from './lib/returns';
 import { fail } from './lib/errors';
+import { writeAuditEvent } from './lib/audit';
 import { newId } from './lib/ids';
 
 export const list = internalQuery({
@@ -116,6 +117,65 @@ export const updateLifecycle = internalMutation({
       fail('NOT_FOUND', 'Service not found.', { serviceId: args.serviceId });
     }
     await ctx.db.patch(record._id, { lifecycle: args.lifecycle, updatedAt: Date.now() });
+    return record.serviceId;
+  },
+});
+
+/**
+ * Governed update of a service's authorized tenant scope.
+ *
+ * The policy engine (`@arma/policy` `evaluatePolicy`) enforces tenant isolation
+ * only when `authorizedTenantIds` is non-empty: an empty list means "no tenant
+ * restriction declared", so a tenant-scoped request is never rejected. This
+ * mutation is the governed, audited way to declare that scope for a registered
+ * service without re-registering it (which would CONFLICT).
+ *
+ * Fails closed: unknown service → NOT_FOUND; a no-op (identical list) →
+ * VALIDATION_FAILED; empty list is refused so tenant scope can never be
+ * silently widened back to "unrestricted".
+ */
+export const setAuthorizedTenantIds = internalMutation({
+  args: {
+    serviceId: v.string(),
+    authorizedTenantIds: v.array(v.string()),
+    actor: v.optional(v.string()),
+    reason: v.optional(v.string()),
+  },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const record = await ctx.db
+      .query('services')
+      .withIndex('by_serviceId', (q) => q.eq('serviceId', args.serviceId))
+      .first();
+    if (!record) {
+      fail('NOT_FOUND', 'Service not found.', { serviceId: args.serviceId });
+    }
+    if (args.authorizedTenantIds.length === 0) {
+      fail('VALIDATION_FAILED', 'authorizedTenantIds must not be empty.');
+    }
+    const current = record.authorizedTenantIds ?? [];
+    const unchanged =
+      current.length === args.authorizedTenantIds.length &&
+      current.every((t, i) => t === args.authorizedTenantIds[i]);
+    if (unchanged) {
+      fail('VALIDATION_FAILED', 'authorizedTenantIds is already set to this value.');
+    }
+    await ctx.db.patch(record._id, {
+      authorizedTenantIds: args.authorizedTenantIds,
+      updatedAt: Date.now(),
+    });
+    await writeAuditEvent(ctx, {
+      actor: args.actor ?? 'provisioning',
+      action: 'service.setAuthorizedTenantIds',
+      targetType: 'service',
+      targetId: record.serviceId,
+      outcome: 'SUCCESS',
+      metadata: {
+        action: 'setAuthorizedTenantIds',
+        tenantId: args.authorizedTenantIds.join(','),
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+      },
+    });
     return record.serviceId;
   },
 });

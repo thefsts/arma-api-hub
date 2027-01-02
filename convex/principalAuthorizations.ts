@@ -238,6 +238,131 @@ export const create = internalMutation({
   },
 });
 
+/**
+ * Governed update of a SCOPED authorization binding's scope and roles.
+ *
+ * This is the missing update path for an existing ACTIVE binding. `create`
+ * fails CONFLICT on a duplicate ACTIVE binding, so a scoped binding (for
+ * example a product service principal that must be narrowed to a tenant) could
+ * not previously be adjusted without a destructive revoke-and-recreate.
+ * `update` patches an existing ACTIVE, non-global binding in place and audits
+ * the change.
+ *
+ * Invariants preserved:
+ *   * Global bindings are bootstrap-only — never updated here.
+ *   * Only ACTIVE bindings may be updated; a SUSPENDED or REVOKED binding must
+ *     be re-provisioned through `create` after review.
+ *   * A SERVICE principal can never hold the `admin` role.
+ *   * At least one mutable field must be supplied (no no-op writes).
+ */
+export const update = internalMutation({
+  args: {
+    principalId: v.string(),
+    roles: v.optional(v.array(roleValidator)),
+    systemIds: v.optional(v.array(v.string())),
+    serviceIds: v.optional(v.array(v.string())),
+    tenantIds: v.optional(v.array(v.string())),
+    customerRefs: v.optional(v.array(v.string())),
+    capabilities: v.optional(v.array(v.string())),
+    environments: v.optional(v.array(environmentValidator)),
+    actor: v.optional(v.string()),
+    reason: v.optional(v.string()),
+  },
+  returns: v.string(),
+  handler: async (ctx, args) => {
+    const record = await ctx.db
+      .query('principalAuthorizations')
+      .withIndex('by_principalId', (q) => q.eq('principalId', args.principalId))
+      .first();
+    if (!record) {
+      fail('NOT_FOUND', 'Authorization binding not found.', { principalId: args.principalId });
+    }
+    if (record.global) {
+      fail('CONFLICT', 'Global bindings are managed by bootstrap only and cannot be updated.', {
+        principalId: args.principalId,
+      });
+    }
+    if (record.state !== 'ACTIVE') {
+      fail(
+        'CONFLICT',
+        'Only ACTIVE bindings can be updated; re-provision a suspended or revoked binding.',
+        { principalId: args.principalId, state: record.state },
+      );
+    }
+
+    const nextRoles = args.roles ?? record.roles;
+    if (nextRoles.length === 0) {
+      fail('VALIDATION_FAILED', 'At least one role is required.');
+    }
+    if (record.principalType === 'SERVICE' && nextRoles.includes('admin')) {
+      fail('VALIDATION_FAILED', 'A service principal cannot hold the admin role.');
+    }
+
+    const patch: {
+      updatedAt: number;
+      roles?: typeof record.roles;
+      systemIds?: string[];
+      serviceIds?: string[];
+      tenantIds?: string[];
+      customerRefs?: string[];
+      capabilities?: string[];
+      environments?: typeof record.environments;
+    } = { updatedAt: Date.now() };
+    const changedFields: string[] = [];
+
+    if (args.roles !== undefined) {
+      patch.roles = args.roles;
+      changedFields.push('roles');
+    }
+    if (args.systemIds !== undefined) {
+      patch.systemIds = args.systemIds;
+      changedFields.push('systemIds');
+    }
+    if (args.serviceIds !== undefined) {
+      patch.serviceIds = args.serviceIds;
+      changedFields.push('serviceIds');
+    }
+    if (args.tenantIds !== undefined) {
+      patch.tenantIds = args.tenantIds;
+      changedFields.push('tenantIds');
+    }
+    if (args.customerRefs !== undefined) {
+      patch.customerRefs = args.customerRefs;
+      changedFields.push('customerRefs');
+    }
+    if (args.capabilities !== undefined) {
+      patch.capabilities = args.capabilities;
+      changedFields.push('capabilities');
+    }
+    if (args.environments !== undefined) {
+      patch.environments = args.environments;
+      changedFields.push('environments');
+    }
+
+    if (changedFields.length === 0) {
+      fail('VALIDATION_FAILED', 'At least one field to update is required.');
+    }
+
+    await ctx.db.patch(record._id, patch);
+
+    await writeAuditEvent(ctx, {
+      actor: args.actor ?? 'provisioning',
+      action: 'principalAuthorization.update',
+      targetType: 'principalAuthorization',
+      targetId: record.principalId,
+      outcome: 'SUCCESS',
+      metadata: {
+        action: 'update',
+        status: record.state,
+        changedFields: changedFields.join(','),
+        ...(args.reason !== undefined ? { reason: args.reason } : {}),
+      },
+    });
+
+    return record.principalId;
+  },
+});
+
 /** Transition an existing binding's lifecycle state (ACTIVE/SUSPENDED/REVOKED). */
 export const setState = internalMutation({
   args: {
